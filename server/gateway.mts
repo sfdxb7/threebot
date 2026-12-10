@@ -486,8 +486,11 @@ const aiProviderRoutes = createAiProviderRoutes({
     );
   },
   refreshT3Providers: async () => {
-    // T3 reloads providers automatically when their CLI auth files change
-    // We'll give it a moment to detect the change
+    // T3 Code automatically detects CLI auth file changes through file watching.
+    // After successful CLI auth, the credentials are written to disk (e.g. ~/.claude, ~/.codex)
+    // and T3's file watcher picks them up. We wait a moment for the detection cycle.
+    // Note: T3 Code 0.1.15 does not expose a server.reloadProviders or similar RPC method.
+    // The only way to force an immediate reload would be restarting the t3code process.
     await new Promise((resolve) => setTimeout(resolve, 2000));
   },
 });

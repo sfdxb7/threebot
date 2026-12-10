@@ -3,39 +3,50 @@ import assert from "node:assert/strict";
 import { ProviderCliAuthManager } from "./provider-cli-auth.mts";
 
 test("parseCliOutput extracts Codex URL and code", () => {
+  // Real output from: npx @openai/codex@latest login --device-auth
+  // Note: ANSI escape codes removed for testing
   const output = `
-To authorize this device, visit https://github.com/login/device
-and enter code: ABCD-1234
+Welcome to Codex [v0.175.0]
+OpenAI's command-line coding agent
 
-Waiting for authorization...
+Follow these steps to sign in with ChatGPT using device code authorization:
+
+1. Open this link in your browser and sign in to your account
+   https://auth.openai.com/codex/device
+
+2. Enter this one-time code (expires in 15 minutes)
+   TTMN-ED84A
+
+Continue only if you started this login in Codex.
 `;
   const result = ProviderCliAuthManager.parseCliOutput("codex", output);
-  assert.equal(result.url, "https://github.com/login/device");
-  assert.equal(result.code, "ABCD1234");
+  assert.equal(result.url, "https://auth.openai.com/codex/device");
+  assert.equal(result.code, "TTMNED84A");
 });
 
-test("parseCliOutput extracts Claude URL and code", () => {
+test("parseCliOutput extracts Claude URL (OAuth flow, no separate code)", () => {
+  // Real output from: npx @anthropic-ai/claude-code@latest auth login
   const output = `
-Please visit https://console.anthropic.com/device and enter code: WXYZ-5678
-
-Waiting for authentication...
+Opening browser to sign in…
+If the browser didn't open, visit:
+https://claude.ai/oauth/authorize?z-8NZHbYcWz_XW8D3EOE7_RtWMHWsUQ-rRWuIMpz20O2U
+Paste code here if prompted > 
 `;
   const result = ProviderCliAuthManager.parseCliOutput("claudeAgent", output);
-  assert.equal(result.url, "https://console.anthropic.com/device");
-  assert.equal(result.code, "WXYZ5678");
+  assert.equal(result.url, "https://claude.ai/oauth/authorize?z-8NZHbYcWz_XW8D3EOE7_RtWMHWsUQ-rRWuIMpz20O2U");
+  assert.equal(result.code, null); // OAuth flow has no separate code
 });
 
-test("parseCliOutput handles different formats", () => {
+test("parseCliOutput handles Codex format variations", () => {
   const variations = [
-    { text: "Visit https://example.com/auth and enter code: AAAA-BBBB", provider: "codex" },
-    { text: "Go to https://example.com/device\nCode: CCCC-DDDD", provider: "codex" },
-    { text: "Open https://example.com/login\nEnter EEEE-FFFF", provider: "claudeAgent" },
+    "2. Enter this one-time code (expires in 15 minutes)\n   WXYZ-5678",
+    "2. Enter this one-time code (valid for 10 min)\n   TEST-CODE",
   ];
 
-  for (const { text, provider } of variations) {
-    const result = ProviderCliAuthManager.parseCliOutput(provider, text);
-    assert.ok(result.url?.startsWith("https://"), `Should extract URL from: ${text}`);
-    assert.ok(result.code && result.code.length >= 8, `Should extract code from: ${text}`);
+  for (const text of variations) {
+    const result = ProviderCliAuthManager.parseCliOutput("codex", `Visit https://example.com\n${text}`);
+    assert.ok(result.url === "https://example.com", `Should extract URL from variation`);
+    assert.ok(result.code && result.code.length > 0, `Should extract code from: ${text}`);
   }
 });
 
@@ -54,15 +65,11 @@ test("parseCliOutput returns null when no match", () => {
 });
 
 test("parseCliOutput normalizes code format", () => {
-  const variations = [
-    "code: ABCD-1234",
-    "code: ABCD 1234",
-    "code: ABCD1234",
-    "Enter: ABCD-1234",
-  ];
-
-  for (const text of variations) {
-    const result = ProviderCliAuthManager.parseCliOutput("codex", `Visit https://example.com and ${text}`);
-    assert.equal(result.code, "ABCD1234", `Should normalize: ${text}`);
-  }
+  const output = `
+Visit https://example.com
+2. Enter this one-time code (expires in 15 minutes)
+   ABCD-1234
+`;
+  const result = ProviderCliAuthManager.parseCliOutput("codex", output);
+  assert.equal(result.code, "ABCD1234", "Should normalize ABCD-1234 to ABCD1234");
 });

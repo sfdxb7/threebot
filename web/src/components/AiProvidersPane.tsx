@@ -142,10 +142,10 @@ export function AiProvidersPane() {
                 </div>
               )}
 
-              {activeSession.status === "waiting" && activeSession.verificationUrl && activeSession.userCode && (
+              {activeSession.status === "waiting" && activeSession.verificationUrl && (
                 <div className="mt-3 space-y-3">
                   <div>
-                    <p className="text-sm text-muted">1. Visit this URL:</p>
+                    <p className="text-sm text-muted">{activeSession.userCode ? "1. Visit this URL:" : "Visit this URL in your browser:"}</p>
                     <a
                       href={activeSession.verificationUrl}
                       target="_blank"
@@ -156,20 +156,22 @@ export function AiProvidersPane() {
                       <ExternalLink className="size-4" />
                     </a>
                   </div>
-                  <div>
-                    <p className="text-sm text-muted">2. Enter this code:</p>
-                    <div className="mt-1 flex items-center gap-2">
-                      <code className="rounded bg-active px-3 py-1.5 font-mono text-sm">
-                        {activeSession.userCode}
-                      </code>
-                      <button
-                        onClick={() => copyCode(activeSession.userCode!)}
-                        className="rounded px-2 py-1 text-xs hover:bg-active"
-                      >
-                        {t("common.copy")}
-                      </button>
+                  {activeSession.userCode && (
+                    <div>
+                      <p className="text-sm text-muted">2. Enter this code:</p>
+                      <div className="mt-1 flex items-center gap-2">
+                        <code className="rounded bg-active px-3 py-1.5 font-mono text-sm">
+                          {activeSession.userCode}
+                        </code>
+                        <button
+                          onClick={() => copyCode(activeSession.userCode!)}
+                          className="rounded px-2 py-1 text-xs hover:bg-active"
+                        >
+                          {t("common.copy")}
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  )}
                   <div className="flex items-center gap-2 text-sm text-muted">
                     <Clock className="size-4" />
                     <span>Waiting for you to complete signin...</span>

@@ -32,17 +32,26 @@ const CLI_CONFIGS: Record<string, { command: string; args: string[]; timeout: nu
 
 // Regex patterns for parsing CLI output
 const PATTERNS = {
-  // Codex: "Visit https://github.com/login/device and enter code: ABCD-1234"
+  // Codex: device flow with separate URL and code
+  // "Open this link in your browser: https://auth.openai.com/codex/device"
+  // "2. Enter this one-time code (expires in 15 minutes)\n   TTMN-ED84A"
   codex: {
-    url: /(?:Visit|visit|Go to|go to|Open|open)\s+(https?:\/\/[^\s]+)/i,
-    code: /(?:code|enter|Code|Enter)[:\s]+([A-Z0-9]{4,}[-\s]?[A-Z0-9]{4,})/i,
+    url: /https?:\/\/[^\s\n]+/i,
+    code: /Enter this one-time code[^)]*\)\s*([A-Z0-9]+-[A-Z0-9]+)/i,
   },
-  // Claude: "Please visit https://console.anthropic.com/device and enter code: WXYZ-5678"
+  // Claude: OAuth flow with URL containing authorization code
+  // "If the browser didn't open, visit: https://claude.ai/oauth/authorize?..."
+  // No separate code - the code is embedded in the URL
   claudeAgent: {
-    url: /(?:Visit|visit|Go to|go to|Open|open|Please visit)\s+(https?:\/\/[^\s]+)/i,
-    code: /(?:code|enter|Code|Enter)[:\s]+([A-Z0-9]{4,}[-\s]?[A-Z0-9]{4,})/i,
+    url: /https?:\/\/[^\s\n]+/i,
+    code: null, // OAuth flow has no separate code
   },
 };
+
+// Strip ANSI escape codes from CLI output
+function stripAnsi(text: string): string {
+  return text.replace(/\x1B\[[0-9;]*[A-Za-z]/g, "");
+}
 
 export class ProviderCliAuthManager {
   private sessions = new Map<string, ActiveProcess>();
@@ -104,13 +113,13 @@ export class ProviderCliAuthManager {
 
       proc.stdout?.on("data", (chunk: Buffer) => {
         stdoutBuffer += chunk.toString();
-        this.parseOutput(id, stdoutBuffer);
+        this.parseOutput(id, stripAnsi(stdoutBuffer));
       });
 
       proc.stderr?.on("data", (chunk: Buffer) => {
         stderrBuffer += chunk.toString();
         // stderr might also have the URL and code, check it too
-        this.parseOutput(id, stderrBuffer);
+        this.parseOutput(id, stripAnsi(stderrBuffer));
       });
 
       proc.on("error", (err) => {
@@ -181,12 +190,12 @@ export class ProviderCliAuthManager {
       }
     }
 
-    // Extract code
-    if (!session.userCode) {
+    // Extract code (if the provider uses device code flow)
+    if (!session.userCode && patterns.code) {
       const codeMatch = output.match(patterns.code);
       if (codeMatch && codeMatch[1]) {
-        // Normalize code: remove spaces/dashes for display but keep the format the CLI expects
         const rawCode = codeMatch[1].trim();
+        // Normalize code: remove spaces/dashes for display
         patch.userCode = rawCode.replace(/[\s-]/g, "");
         updated = true;
       }
@@ -211,8 +220,10 @@ export class ProviderCliAuthManager {
       }
     }
 
-    // If we got URL and code, move to waiting
-    if (patch.verificationUrl && patch.userCode && session.status === "starting") {
+    // If we got URL (and code if required), move to waiting
+    // Claude OAuth doesn't need a separate code
+    const hasRequiredAuth = patch.verificationUrl && (patterns.code === null || patch.userCode);
+    if (hasRequiredAuth && session.status === "starting") {
       patch.status = "waiting";
       updated = true;
     }
@@ -316,11 +327,17 @@ export class ProviderCliAuthManager {
     if (!patterns) return { url: null, code: null };
 
     const urlMatch = output.match(patterns.url);
-    const codeMatch = output.match(patterns.code);
+    const url = urlMatch?.[0]?.trim() || null;
 
-    return {
-      url: urlMatch?.[1]?.trim() || null,
-      code: codeMatch?.[1]?.trim().replace(/[\s-]/g, "") || null,
-    };
+    let code: string | null = null;
+    if (patterns.code) {
+      const codeMatch = output.match(patterns.code);
+      if (codeMatch && codeMatch[1]) {
+        const rawCode = codeMatch[1].trim();
+        code = rawCode.replace(/[\s-]/g, "");
+      }
+    }
+
+    return { url, code };
   }
 }
