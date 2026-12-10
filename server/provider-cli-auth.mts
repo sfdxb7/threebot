@@ -56,6 +56,11 @@ function stripAnsi(text: string): string {
 
 export class ProviderCliAuthManager {
   private sessions = new Map<string, ActiveProcess>();
+  private readonly spawnProcess: typeof spawn;
+
+  constructor(spawnProcess: typeof spawn = spawn) {
+    this.spawnProcess = spawnProcess;
+  }
 
   /**
    * Start a device flow login for a provider. Returns immediately with a session id.
@@ -97,8 +102,8 @@ export class ProviderCliAuthManager {
 
     // Spawn the CLI process
     try {
-      const proc = spawn(config.command, config.args, {
-        stdio: ["ignore", "pipe", "pipe"],
+      const proc = this.spawnProcess(config.command, config.args, {
+        stdio: ["pipe", "pipe", "pipe"], // stdin stays open: Claude waits there for the pasted code
         env: { ...process.env },
       });
 
@@ -182,11 +187,14 @@ export class ProviderCliAuthManager {
     let updated = false;
     const patch: Partial<ProviderCliAuthSession> = {};
 
-    // Extract URL
-    if (!session.verificationUrl) {
-      const urlMatch = output.match(patterns.url);
-      if (urlMatch && urlMatch[1]) {
-        patch.verificationUrl = urlMatch[1].trim();
+    // Extract URL. `output` is the accumulated buffer, so re-reading it lets a URL that was
+    // cut across chunks grow to its full length; only a longer extension replaces the stored one.
+    const urlMatch = output.match(patterns.url);
+    if (urlMatch && urlMatch[0]) {
+      const url = urlMatch[0].trim();
+      const stored = session.verificationUrl;
+      if (!stored || (url !== stored && url.startsWith(stored))) {
+        patch.verificationUrl = url;
         updated = true;
       }
     }
@@ -195,9 +203,8 @@ export class ProviderCliAuthManager {
     if (!session.userCode && patterns.code) {
       const codeMatch = output.match(patterns.code);
       if (codeMatch && codeMatch[1]) {
-        const rawCode = codeMatch[1].trim();
-        // Normalize code: remove spaces/dashes for display
-        patch.userCode = rawCode.replace(/[\s-]/g, "");
+        // Show the code as the CLI prints it, e.g. ABCD-12345.
+        patch.userCode = codeMatch[1].trim();
         updated = true;
       }
     }
@@ -346,27 +353,5 @@ export class ProviderCliAuthManager {
 
   private isTerminal(status: ProviderCliAuthStatus): boolean {
     return status === "signed-in" || status === "failed" || status === "timeout" || status === "cancelled";
-  }
-
-  /**
-   * Parse verification URL and code from CLI output (for testing).
-   */
-  static parseCliOutput(provider: string, output: string): { url: string | null; code: string | null } {
-    const patterns = PATTERNS[provider as keyof typeof PATTERNS];
-    if (!patterns) return { url: null, code: null };
-
-    const urlMatch = output.match(patterns.url);
-    const url = urlMatch?.[0]?.trim() || null;
-
-    let code: string | null = null;
-    if (patterns.code) {
-      const codeMatch = output.match(patterns.code);
-      if (codeMatch && codeMatch[1]) {
-        const rawCode = codeMatch[1].trim();
-        code = rawCode.replace(/[\s-]/g, "");
-      }
-    }
-
-    return { url, code };
   }
 }

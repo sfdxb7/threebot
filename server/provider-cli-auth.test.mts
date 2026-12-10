@@ -1,75 +1,102 @@
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { ProviderCliAuthManager } from "./provider-cli-auth.mts";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { spawn as realSpawn, type ChildProcess, type spawn } from "node:child_process";
+import { ProviderCliAuthManager, type ProviderCliAuthSession } from "./provider-cli-auth.mts";
 
-test("parseCliOutput extracts Codex URL and code", () => {
-  // Real output from: npx @openai/codex@latest login --device-auth
-  // Note: ANSI escape codes removed for testing
-  const output = `
-Welcome to Codex [v0.175.0]
-OpenAI's command-line coding agent
+// The manager's own timers (5 min login timeout, cleanup) would keep the test process alive.
+const realSetTimeout = globalThis.setTimeout;
+mock.timers.enable({ apis: ["setTimeout"] });
 
-Follow these steps to sign in with ChatGPT using device code authorization:
+const CODEX_OUTPUT = `Follow these steps to sign in with ChatGPT using device code authorization:
 
 1. Open this link in your browser and sign in to your account
    https://auth.openai.com/codex/device
 
 2. Enter this one-time code (expires in 15 minutes)
-   TTMN-ED84A
-
-Continue only if you started this login in Codex.
+   ABCD-12345
 `;
-  const result = ProviderCliAuthManager.parseCliOutput("codex", output);
-  assert.equal(result.url, "https://auth.openai.com/codex/device");
-  assert.equal(result.code, "TTMNED84A");
-});
 
-test("parseCliOutput extracts Claude URL (OAuth flow, no separate code)", () => {
-  // Real output from: npx @anthropic-ai/claude-code@latest auth login
-  const output = `
-Opening browser to sign in…
+const CODEX_OUTPUT_ANSI = CODEX_OUTPUT
+  .replace("https://auth.openai.com/codex/device", "\x1b[4;94mhttps://auth.openai.com/codex/device\x1b[0m")
+  .replace("ABCD-12345", "\x1b[1mABCD-12345\x1b[0m");
+
+const CLAUDE_OUTPUT = `Opening browser to sign in…
 If the browser didn't open, visit:
-https://claude.ai/oauth/authorize?z-8NZHbYcWz_XW8D3EOE7_RtWMHWsUQ-rRWuIMpz20O2U
-Paste code here if prompted > 
-`;
-  const result = ProviderCliAuthManager.parseCliOutput("claudeAgent", output);
-  assert.equal(result.url, "https://claude.ai/oauth/authorize?z-8NZHbYcWz_XW8D3EOE7_RtWMHWsUQ-rRWuIMpz20O2U");
-  assert.equal(result.code, null); // OAuth flow has no separate code
-});
+https://claude.ai/oauth/authorize?code=true&client_id=REDACTED&state=REDACTED
+Paste code here if prompted > `;
 
-test("parseCliOutput handles Codex format variations", () => {
-  const variations = [
-    "2. Enter this one-time code (expires in 15 minutes)\n   WXYZ-5678",
-    "2. Enter this one-time code (valid for 10 min)\n   TEST-CODE",
-  ];
+// Fake CLI process: stdout/stderr streams the test writes the CLI output to.
+function fakeSpawn() {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    stdin: new PassThrough(),
+    killed: false,
+    kill() {
+      child.killed = true;
+      return true;
+    },
+  });
+  const spawnProcess = (() => child as unknown as ChildProcess) as unknown as typeof spawn;
+  return { child, spawnProcess };
+}
 
-  for (const text of variations) {
-    const result = ProviderCliAuthManager.parseCliOutput("codex", `Visit https://example.com\n${text}`);
-    assert.ok(result.url === "https://example.com", `Should extract URL from variation`);
-    assert.ok(result.code && result.code.length > 0, `Should extract code from: ${text}`);
+// Runs the real start() -> stdout listener -> parseOutput path with a fake CLI.
+async function loginSession(provider: string, ...chunks: string[]): Promise<ProviderCliAuthSession> {
+  const { child, spawnProcess } = fakeSpawn();
+  const manager = new ProviderCliAuthManager(spawnProcess);
+  const started = await manager.start(provider);
+  for (const chunk of chunks) {
+    child.stdout.write(chunk);
+    await new Promise((resolve) => setImmediate(resolve));
   }
+  const session = manager.get(started.id)!;
+  manager.cancel(started.id);
+  return session;
+}
+
+test("Codex device login exposes the verification URL and one-time code", async () => {
+  const session = await loginSession("codex", CODEX_OUTPUT);
+  assert.equal(session.verificationUrl, "https://auth.openai.com/codex/device");
+  assert.equal(session.userCode, "ABCD-12345");
+  assert.equal(session.status, "waiting");
 });
 
-test("parseCliOutput returns null for invalid provider", () => {
-  const output = "Visit https://example.com code: ABCD-1234";
-  const result = ProviderCliAuthManager.parseCliOutput("unknown", output);
-  assert.equal(result.url, null);
-  assert.equal(result.code, null);
+test("Codex device login parses output wrapped in ANSI colour codes", async () => {
+  const session = await loginSession("codex", CODEX_OUTPUT_ANSI);
+  assert.equal(session.verificationUrl, "https://auth.openai.com/codex/device");
+  assert.equal(session.userCode, "ABCD-12345");
 });
 
-test("parseCliOutput returns null when no match", () => {
-  const output = "Some random output with no URL or code";
-  const result = ProviderCliAuthManager.parseCliOutput("codex", output);
-  assert.equal(result.url, null);
-  assert.equal(result.code, null);
+test("Claude login exposes the OAuth URL and asks for the pasted code", async () => {
+  const session = await loginSession("claudeAgent", CLAUDE_OUTPUT);
+  assert.equal(session.verificationUrl, "https://claude.ai/oauth/authorize?code=true&client_id=REDACTED&state=REDACTED");
+  assert.equal(session.needsCodeInput, true);
 });
 
-test("parseCliOutput normalizes code format", () => {
-  const output = `
-Visit https://example.com
-2. Enter this one-time code (expires in 15 minutes)
-   ABCD-1234
-`;
-  const result = ProviderCliAuthManager.parseCliOutput("codex", output);
-  assert.equal(result.code, "ABCD1234", "Should normalize ABCD-1234 to ABCD1234");
+test("Codex device login completes a URL split across two stdout chunks", async () => {
+  const split = CODEX_OUTPUT.indexOf(".com/codex/device");
+  const session = await loginSession("codex", CODEX_OUTPUT.slice(0, split), CODEX_OUTPUT.slice(split));
+  assert.equal(session.verificationUrl, "https://auth.openai.com/codex/device");
+  assert.equal(session.userCode, "ABCD-12345");
+});
+
+// The default spawn options, with a real child: a node script plays the Claude CLI and only reports success
+// once the pasted code reaches its stdin.
+test("Claude login passes the pasted code to the CLI's stdin and signs in", async () => {
+  const script = `
+    process.stdout.write("Paste code here if prompted > ");
+    process.stdin.once("data", (data) => { if (data.toString().trim() === "pasted-code") process.stdout.write("Login successful\\n"); process.exit(0); });`;
+  const spawnProcess = ((_command: string, _args: string[], options: object) => realSpawn(process.execPath, ["-e", script], options)) as unknown as typeof spawn;
+  const manager = new ProviderCliAuthManager(spawnProcess);
+  const started = await manager.start("claudeAgent");
+  const realDelay = () => new Promise((resolve) => realSetTimeout(resolve, 20));
+  for (let i = 0; i < 100 && !manager.get(started.id)?.needsCodeInput; i++) await realDelay();
+  assert.equal(manager.get(started.id)?.needsCodeInput, true);
+  assert.equal(manager.sendCode(started.id, "pasted-code"), true);
+  for (let i = 0; i < 100 && manager.get(started.id)?.status !== "signed-in"; i++) await realDelay();
+  assert.equal(manager.get(started.id)?.status, "signed-in");
+  manager.cancel(started.id);
 });

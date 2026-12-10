@@ -34,32 +34,73 @@ function CommandLine({ label, command }: { label: string; command: string }) {
   );
 }
 
+/**
+ * Sign-in tab helpers. The sign-in URL arrives after the click, so the tab is opened synchronously in the
+ * click handler (no `noopener`: that would return null) and pointed at the URL once it arrives.
+ */
+export type SignInTab = { win: Window | null; navigated?: boolean };
+
+export function openSignInTab(): SignInTab {
+  let win: Window | null = null;
+  try { win = window.open("", "_blank"); } catch { win = null; }
+  if (win) {
+    try { win.opener = null; win.document.body.textContent = "Opening sign-in…"; } catch { /* not writable */ }
+  }
+  return { win };
+}
+
+export function navigateSignInTab(tab: SignInTab | null, url: string): void {
+  const win = tab?.win;
+  if (!tab || tab.navigated || !win || win.closed) return;
+  tab.navigated = true;
+  try { win.opener = null; win.location.href = url; }
+  catch { closeSignInTab(tab); }
+}
+
+export function closeSignInTab(tab: SignInTab | null): void {
+  try { if (tab?.win && !tab.win.closed) tab.win.close(); } catch { /* already gone */ }
+  if (tab) tab.win = null;
+}
+
+export const signInTabOpened = (tab: SignInTab | null) => Boolean(tab?.navigated && tab.win);
+
 /** One provider's connect card: start, follow T3's steps, end signed in (or with the CLI fallback). */
 export function ProviderConnect({ provider, onConnected, compact = false }: { provider: AccountProvider; onConnected?: (provider: string) => void; compact?: boolean }) {
   const [state, setState] = useState<CardState>({ kind: "idle" });
   const [answer, setAnswer] = useState("");
   const stopWatching = useRef<(() => void) | null>(null);
   const announced = useRef(false);
-  useEffect(() => () => stopWatching.current?.(), []);
+  const tab = useRef<SignInTab | null>(null);
+  const pasteBox = useRef<HTMLInputElement | null>(null);
+  useEffect(() => () => { stopWatching.current?.(); closeSignInTab(tab.current); }, []);
 
   const show = (session: ProviderAuthSession) => {
     setState({ kind: "session", session });
+    const url = session.step?.kind === "oauth" ? session.step.authorizationUrl
+      : session.step?.kind === "device-code" ? session.step.verificationUri : null;
+    if (url && !finished(session)) { navigateSignInTab(tab.current, url); }
     if (session.status === "signed-in" && !announced.current) { announced.current = true; onConnected?.(provider.id); }
-    if (finished(session)) { stopWatching.current?.(); stopWatching.current = null; }
+    if (finished(session)) {
+      if (session.status !== "signed-in") closeSignInTab(tab.current);
+      stopWatching.current?.(); stopWatching.current = null;
+    }
   };
   const run = async (work: () => Promise<{ session: ProviderAuthSession }>) => {
     try { show((await work()).session); setAnswer(""); }
     catch (error) { setState({ kind: "error", message: error instanceof Error ? error.message : "That didn't work. Try again." }); }
   };
   const start = async () => {
+    closeSignInTab(tab.current);
+    tab.current = openSignInTab(); // synchronous, inside the click, so the browser allows it
     setState({ kind: "busy" });
     announced.current = false;
     try {
       const result = await t3Extensions.authStart(provider.id);
-      if (!result.supported) { setState({ kind: "fallback", fallback: result.fallback }); return; }
+      if (!result.supported) { closeSignInTab(tab.current); setState({ kind: "fallback", fallback: result.fallback }); return; }
       show(result.session);
       if (!finished(result.session)) { stopWatching.current?.(); stopWatching.current = watchProviderAuth(result.session.id, show); }
     } catch (error) {
+      closeSignInTab(tab.current);
       setState({ kind: "error", message: error instanceof Error ? error.message : "Couldn't reach T3 Code." });
     }
   };
@@ -67,6 +108,11 @@ export function ProviderConnect({ provider, onConnected, compact = false }: { pr
   const session = state.kind === "session" ? state.session : null;
   const step = session?.step ?? null;
   const signedIn = session?.status === "signed-in";
+
+  // Antigravity: the code comes back from the browser, so have the paste box ready.
+  const waitingForPaste = step?.kind === "oauth" && step.pasteCallback && !finished(session!);
+  useEffect(() => { if (waitingForPaste) pasteBox.current?.focus(); }, [waitingForPaste]);
+  const opened = signInTabOpened(tab.current);
   return (
     <div className={clsx("rounded-xl border border-line p-3", signedIn && "border-[color:var(--success,#2f9e66)]")} data-provider={provider.id}>
       <div className="flex items-center gap-3">
@@ -95,12 +141,19 @@ export function ProviderConnect({ provider, onConnected, compact = false }: { pr
         <div className="mt-2 space-y-2">
           {step.kind === "oauth" && (
             <>
+              {opened && (
+                <p className="text-[12.5px]" role="status">
+                  {step.pasteCallback
+                    ? "Finish signing in in the new tab, then paste the code it gives you here."
+                    : "Finish signing in in the new tab. This page updates on its own."}
+                </p>
+              )}
               <a href={step.authorizationUrl} target="_blank" rel="noopener noreferrer" className="inline-flex h-8 items-center gap-1.5 rounded-full bg-pill px-3.5 text-[13px] font-medium text-pill-fg hover:opacity-90">
                 Open the sign-in page<ExternalLink size={13} aria-hidden="true" />
               </a>
               {step.pasteCallback ? (
                 <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); void run(() => t3Extensions.authComplete(session.id, answer.trim())); }}>
-                  <input aria-label="Address the sign-in page ended on" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Paste the address you ended on"
+                  <input ref={pasteBox} aria-label="Address the sign-in page ended on" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Paste the address you ended on"
                     className="min-w-0 flex-1 rounded-lg border border-line bg-transparent px-2 text-[13px] outline-none focus:border-line-strong" />
                   <Pill type="submit" disabled={!answer.trim()}>Finish</Pill>
                 </form>
@@ -109,7 +162,7 @@ export function ProviderConnect({ provider, onConnected, compact = false }: { pr
           )}
           {step.kind === "device-code" && (
             <>
-              <p className="text-[12.5px] text-muted">Open the page and enter this code:</p>
+              <p className="text-[12.5px] text-muted">{opened ? "Finish signing in in the new tab. Enter this code:" : "Open the page and enter this code:"}</p>
               <p className="font-mono text-[20px] tracking-widest" aria-label="Your code">{step.userCode}</p>
               <a href={step.verificationUri} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[13px] underline">{new URL(step.verificationUri).host}<ExternalLink size={12} aria-hidden="true" /></a>
               <div><Pill variant="soft" onClick={() => void run(() => t3Extensions.authComplete(session.id))}>I've approved it</Pill></div>

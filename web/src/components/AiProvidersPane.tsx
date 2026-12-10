@@ -1,7 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useT } from "../i18n";
 import { apiRequest } from "../lib/api";
 import { Spinner } from "./ui";
+import { ProviderConnect, openSignInTab, navigateSignInTab, closeSignInTab, signInTabOpened, type SignInTab } from "./AddProviderButton";
 import { ExternalLink, Check, X, Clock, AlertCircle } from "lucide-react";
 
 type ProviderStatus = {
@@ -23,6 +24,15 @@ type CliAuthSession = {
   updatedAt: number;
 };
 
+// Claude and Codex keep their sign-in in the CLI's own folder, so Threebot runs the CLI login. Grok Build
+// (T3's `cursor` driver, the Cursor account) and Antigravity keep theirs inside T3 Code, so a CLI login
+// here would never reach T3: T3 runs those sign-ins itself (`provider.auth.*`).
+const CLI_SIGN_IN = new Set(["codex", "claudeAgent"]);
+const T3_SIGN_IN = [
+  { id: "cursor", name: "Grok Build (Cursor)", blurb: "Grok Build with your Cursor account." },
+  { id: "antigravity", name: "Antigravity", blurb: "Google's Gemini models." },
+];
+
 export function AiProvidersPane() {
   const t = useT();
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
@@ -30,6 +40,11 @@ export function AiProvidersPane() {
   const [error, setError] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<CliAuthSession | null>(null);
   const [codeInput, setCodeInput] = useState("");
+  const [copied, setCopied] = useState(false);
+  const tab = useRef<SignInTab | null>(null);
+  const pasteBox = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => () => closeSignInTab(tab.current), []);
 
   useEffect(() => {
     loadProviders();
@@ -49,14 +64,19 @@ export function AiProvidersPane() {
   };
 
   const startCliAuth = async (provider: string) => {
+    closeSignInTab(tab.current);
+    tab.current = openSignInTab(); // synchronous, inside the click, so the browser allows it
+    setCopied(false);
     try {
       const response = await apiRequest<{ session: CliAuthSession }>("/api/providers/cli-auth/start", {
         method: "POST",
         body: JSON.stringify({ provider }),
       });
       setActiveSession(response.session);
+      if (response.session.verificationUrl) navigateSignInTab(tab.current, response.session.verificationUrl);
       pollSession(response.session.id);
     } catch (err) {
+      closeSignInTab(tab.current);
       setError(err instanceof Error ? err.message : "Failed to start login");
     }
   };
@@ -67,6 +87,9 @@ export function AiProvidersPane() {
     eventSource.addEventListener("session", (event) => {
       const session = JSON.parse(event.data) as CliAuthSession;
       setActiveSession(session);
+      if (session.verificationUrl && (session.status === "starting" || session.status === "waiting")) {
+        navigateSignInTab(tab.current, session.verificationUrl);
+      }
 
       if (session.status === "signed-in") {
         eventSource.close();
@@ -75,6 +98,7 @@ export function AiProvidersPane() {
           loadProviders();
         }, 2000);
       } else if (session.status === "failed" || session.status === "timeout" || session.status === "cancelled") {
+        closeSignInTab(tab.current);
         eventSource.close();
         setTimeout(() => {
           setActiveSession(null);
@@ -93,6 +117,7 @@ export function AiProvidersPane() {
     if (!activeSession) return;
     try {
       await apiRequest(`/api/providers/cli-auth/${activeSession.id}`, { method: "DELETE" });
+      closeSignInTab(tab.current);
       setActiveSession(null);
       setCodeInput("");
     } catch (err) {
@@ -113,9 +138,32 @@ export function AiProvidersPane() {
     }
   };
 
-  const copyCode = (code: string) => {
-    navigator.clipboard?.writeText(code).catch(() => {});
+  const t3Connected = async () => {
+    await apiRequest("/api/providers/refresh", { method: "POST", body: "{}" }).catch(() => {});
+    await loadProviders();
   };
+
+  const copyCode = (code: string) => {
+    navigator.clipboard?.writeText(code).then(() => setCopied(true), () => {});
+  };
+
+  // Codex: copy the one-time code as soon as it shows, when the browser allows it without a click.
+  const codexCode = activeSession?.status === "waiting" ? activeSession.userCode : null;
+  useEffect(() => {
+    if (codexCode) navigator.clipboard?.writeText(codexCode).then(() => setCopied(true), () => {});
+  }, [codexCode]);
+  // Claude: the code is pasted back here, so have the box ready.
+  const claudePaste = activeSession?.status === "waiting" && Boolean(activeSession.verificationUrl) && activeSession.needsCodeInput === true;
+  useEffect(() => { if (claudePaste) pasteBox.current?.focus(); }, [claudePaste]);
+  const opened = signInTabOpened(tab.current);
+
+  // T3 may not list a provider it hasn't set up, so the T3-owned ones always get a row.
+  const rows: ProviderStatus[] = [
+    ...providers,
+    ...T3_SIGN_IN.filter((known) => !providers.some((provider) => provider.id === known.id))
+      .map((known) => ({ id: known.id, label: known.name, status: "unauthenticated", enabled: true, authenticated: false })),
+  ];
+  const t3Blurb = new Map(T3_SIGN_IN.map((known) => [known.id, known.blurb]));
 
   if (loading) {
     return (
@@ -160,8 +208,17 @@ export function AiProvidersPane() {
 
               {activeSession.status === "waiting" && activeSession.verificationUrl && (
                 <div className="mt-3 space-y-3">
+                  {opened && (
+                    <p className="text-sm font-medium" role="status">
+                      {activeSession.userCode
+                        ? <>Finish signing in in the new tab. Enter this code: <code className="font-mono text-base">{activeSession.userCode}</code></>
+                        : activeSession.needsCodeInput
+                          ? "Finish signing in in the new tab, then paste the code it gives you here."
+                          : "Finish signing in in the new tab."}
+                    </p>
+                  )}
                   <div>
-                    <p className="text-sm text-muted">{activeSession.userCode ? "1. Visit this URL:" : "Visit this URL in your browser:"}</p>
+                    <p className="text-sm text-muted">{opened ? "Sign-in link:" : activeSession.userCode ? "1. Visit this URL:" : "Visit this URL in your browser:"}</p>
                     <a
                       href={activeSession.verificationUrl}
                       target="_blank"
@@ -176,24 +233,25 @@ export function AiProvidersPane() {
                     <div>
                       <p className="text-sm text-muted">2. Enter this code:</p>
                       <div className="mt-1 flex items-center gap-2">
-                        <code className="rounded bg-active px-3 py-1.5 font-mono text-sm">
+                        <code className="rounded bg-active px-3 py-1.5 font-mono text-lg tracking-wider">
                           {activeSession.userCode}
                         </code>
                         <button
                           onClick={() => copyCode(activeSession.userCode!)}
                           className="rounded px-2 py-1 text-xs hover:bg-active"
                         >
-                          {t("common.copy")}
+                          {copied ? "Copied" : t("common.copy")}
                         </button>
                       </div>
                     </div>
                   )}
-                  
+
                   {activeSession.needsCodeInput && (
                     <div className="mt-3">
                       <p className="text-sm text-muted">After authorizing, paste the code from the browser:</p>
                       <div className="mt-1 flex items-center gap-2">
                         <input
+                          ref={pasteBox}
                           type="text"
                           value={codeInput}
                           onChange={(e) => setCodeInput(e.target.value)}
@@ -265,7 +323,14 @@ export function AiProvidersPane() {
           <p className="text-sm text-muted">No AI providers configured in T3 Code.</p>
         )}
 
-        {providers.map((provider) => (
+        {rows.map((provider) => (
+          !provider.authenticated && t3Blurb.has(provider.id) ? (
+            <ProviderConnect
+              key={provider.id}
+              provider={{ id: provider.id, name: provider.label, blurb: t3Blurb.get(provider.id)! }}
+              onConnected={() => void t3Connected()}
+            />
+          ) : (
           <div
             key={provider.id}
             className="flex items-center justify-between rounded-lg border border-line p-4"
@@ -287,7 +352,7 @@ export function AiProvidersPane() {
               </div>
             </div>
 
-            {!provider.authenticated && (provider.id === "codex" || provider.id === "claudeAgent") && (
+            {!provider.authenticated && CLI_SIGN_IN.has(provider.id) && (
               <button
                 onClick={() => startCliAuth(provider.id)}
                 disabled={!!activeSession}
@@ -297,6 +362,7 @@ export function AiProvidersPane() {
               </button>
             )}
           </div>
+          )
         ))}
       </div>
 
