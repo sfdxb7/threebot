@@ -759,6 +759,7 @@ export const catalog: MessageCatalog = {
   "settings.pane.appearance": "Aparência",
   "settings.pane.computer": "Computador",
   "settings.pane.machines": "Máquinas",
+  "settings.pane.aiProviders": "Provedores de IA",
   "settings.pane.mcp": "Servidores MCP",
   "settings.pane.permissions": "Permissões",
   "settings.pane.notifications": "Notificações",

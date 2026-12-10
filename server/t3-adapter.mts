@@ -144,6 +144,10 @@ export function createT3Adapter({
     return call<{ buckets?: unknown } | null>("server.getUsageSummary", params);
   }
 
+  async function refreshProviders(params: { instanceId?: string; cwd?: string; fresh?: boolean; refreshModels?: boolean } = {}): Promise<unknown> {
+    return call("server.refreshProviders", params);
+  }
+
   async function listPeerLinks<T = unknown>(): Promise<T[] | null> {
     const caps = await capabilities();
     if (!caps.peerLinks) return null;
@@ -234,6 +238,7 @@ export function createT3Adapter({
     mcpGatewaySignInStart,
     mcpGatewaySignInComplete,
     mcpGatewaySignOut,
+    refreshProviders,
     stream,
   };
 }

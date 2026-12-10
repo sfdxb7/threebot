@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { DEFAULT_PALETTE, PALETTES, paletteLabel } from "../lib/themes";
 import clsx from "clsx";
-import { Activity, Bell, Blocks, Bot as BotIcon, Sun, Moon, ChevronRight, Download, FlaskConical, FolderGit2, Globe, Monitor, Network, Pencil, Plug, Settings as Gear, Shield, Trash2, Upload, Vault, Palette } from "lucide-react";
+import { Activity, Bell, Blocks, Bot as BotIcon, Sun, Moon, ChevronRight, Download, FlaskConical, FolderGit2, Globe, Monitor, Network, Pencil, Plug, Settings as Gear, Shield, Trash2, Upload, Vault, Palette, KeyRound } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { UsagePanel } from "./UsagePanel";
 import { useUsagePeak } from "./useUsagePeak";
@@ -22,6 +22,7 @@ import { ProviderUsageLimits } from "./ProviderUsageLimits";
 import { SpeechTuningPanel } from "./SpeechTuningPanel";
 import { HostResourcesBadge } from "./HostResourcesBadge";
 import { GithubFeedbackSettings } from "./FeedbackCard";
+import { AiProvidersPane } from "./AiProvidersPane";
 import { setSquareCorners, squareCorners } from "../lib/corners";
 import { loadThemePreferences, saveThemePreferences } from "../lib/themeEngine";
 import { LOCALE_LIST, useLocale, useT, type MessageKey } from "../i18n";
@@ -39,6 +40,7 @@ import { useVoiceSettings, voiceLanguageOptions } from "./voiceSettings";
 const PANES: Array<{ id: string; labelKey: MessageKey; icon: React.ReactNode }> = [
   { id: "general", labelKey: "settings.pane.general", icon: <Gear size={16} /> },
   { id: "bots", labelKey: "settings.pane.bots", icon: <BotIcon size={16} /> },
+  { id: "ai-providers", labelKey: "settings.pane.aiProviders", icon: <KeyRound size={16} /> },
   { id: "appearance", labelKey: "settings.pane.appearance", icon: <Palette size={16} /> },
   { id: "computer", labelKey: "settings.pane.computer", icon: <Monitor size={16} /> },
   { id: "machines", labelKey: "settings.pane.machines", icon: <Network size={16} /> },
@@ -92,6 +94,7 @@ export function SettingsDialog() {
     : pane === "account" ? t("settings.pane.account")
     : pane === "timezone" ? t("settings.pane.timezone")
     : pane === "models" ? t("settings.pane.models")
+    : pane === "ai-providers" ? "AI Providers"
     : paneEntry ? t(paneEntry.labelKey) : t("settings.title");
   return (
     <SettingsSave.Provider value={save}>
@@ -116,6 +119,7 @@ export function SettingsDialog() {
                 {pane === "account" && <General s={settings} accountOnly />}
                 {pane === "timezone" && <TimeZoneSettings s={settings} />}
                 {pane === "models" && <><Group><ModelRows s={settings} /></Group><div className="mt-4 empty:hidden"><ProviderUsageLimits /></div></>}
+                {pane === "ai-providers" && <AiProvidersPane />}
                 {pane === "computer" && <Computer s={settings} />}
                 {pane === "bots" && <BotsPane />}
                 {pane === "machines" && <MachinesPane save={save} />}
