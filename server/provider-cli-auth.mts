@@ -103,7 +103,7 @@ export class ProviderCliAuthManager {
     // Spawn the CLI process
     try {
       const proc = this.spawnProcess(config.command, config.args, {
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"], // stdin stays open: Claude waits there for the pasted code
         env: { ...process.env },
       });
 

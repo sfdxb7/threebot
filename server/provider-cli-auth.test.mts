@@ -2,10 +2,11 @@ import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import type { ChildProcess, spawn } from "node:child_process";
+import { spawn as realSpawn, type ChildProcess, type spawn } from "node:child_process";
 import { ProviderCliAuthManager, type ProviderCliAuthSession } from "./provider-cli-auth.mts";
 
 // The manager's own timers (5 min login timeout, cleanup) would keep the test process alive.
+const realSetTimeout = globalThis.setTimeout;
 mock.timers.enable({ apis: ["setTimeout"] });
 
 const CODEX_OUTPUT = `Follow these steps to sign in with ChatGPT using device code authorization:
@@ -80,4 +81,22 @@ test("Codex device login completes a URL split across two stdout chunks", async 
   const session = await loginSession("codex", CODEX_OUTPUT.slice(0, split), CODEX_OUTPUT.slice(split));
   assert.equal(session.verificationUrl, "https://auth.openai.com/codex/device");
   assert.equal(session.userCode, "ABCD-12345");
+});
+
+// The default spawn options, with a real child: a node script plays the Claude CLI and only reports success
+// once the pasted code reaches its stdin.
+test("Claude login passes the pasted code to the CLI's stdin and signs in", async () => {
+  const script = `
+    process.stdout.write("Paste code here if prompted > ");
+    process.stdin.once("data", (data) => { if (data.toString().trim() === "pasted-code") process.stdout.write("Login successful\\n"); process.exit(0); });`;
+  const spawnProcess = ((_command: string, _args: string[], options: object) => realSpawn(process.execPath, ["-e", script], options)) as unknown as typeof spawn;
+  const manager = new ProviderCliAuthManager(spawnProcess);
+  const started = await manager.start("claudeAgent");
+  const realDelay = () => new Promise((resolve) => realSetTimeout(resolve, 20));
+  for (let i = 0; i < 100 && !manager.get(started.id)?.needsCodeInput; i++) await realDelay();
+  assert.equal(manager.get(started.id)?.needsCodeInput, true);
+  assert.equal(manager.sendCode(started.id, "pasted-code"), true);
+  for (let i = 0; i < 100 && manager.get(started.id)?.status !== "signed-in"; i++) await realDelay();
+  assert.equal(manager.get(started.id)?.status, "signed-in");
+  manager.cancel(started.id);
 });
