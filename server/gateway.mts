@@ -486,20 +486,19 @@ const aiProviderRoutes = createAiProviderRoutes({
     );
   },
   refreshT3Providers: async () => {
-    // T3 Code provider refresh investigation:
-    // - T3 Code is distributed as native binaries (@t3code/t3-linux-x64, etc.), source not available
-    // - Searched gateway codebase: only server.getConfig (read-only) exists, no refresh RPC
-    // - No server.reloadProviders, server.refreshProviders, or similar method in RPC interface
-    // - Behavior: T3 Code periodically re-checks provider CLI status (codex login status, claude auth status)
-    // - After CLI auth completes and writes credentials to ~/.claude or ~/.codex, T3 detects them
-    //   within its next periodic check cycle
-    // - No programmatic way to trigger immediate re-check without restarting t3code process
-    // 
-    // This implementation polls server.getConfig with a brief delay, allowing T3's periodic check
-    // to detect new credentials. If models remain empty after successful auth, user must wait for
-    // T3's next check cycle (interval unknown, estimated 5-30s based on typical health-check patterns)
-    // or manually restart T3 Code.
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    // Call T3 Code's server.refreshProviders RPC discovered via binary analysis.
+    // Schema from @t3code/t3-linux-x64@0.1.0 strings extraction:
+    //   payload: { instanceId?, cwd?, fresh?, refreshModels? }
+    //   success: (void/config update)
+    //   scope: AuthOrchestrationReadScope (same as server.getConfig)
+    //
+    // refreshModels: bypasses T3-owned caches and rediscovers models
+    // fresh: rescans workspace skills even when snapshot exists
+    //
+    // After CLI auth (codex/claude login), credentials are written to ~/.codex or ~/.claude.
+    // This RPC tells T3 to re-check provider status and refresh its model catalog immediately,
+    // rather than waiting for T3's next periodic check cycle.
+    await t3Adapter.refreshProviders({ refreshModels: true, fresh: true });
   },
 });
 const importRoutes = createImportRoutes({
