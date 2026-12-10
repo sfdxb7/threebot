@@ -1,8 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useT } from "../i18n";
 import { apiRequest } from "../lib/api";
 import { Spinner } from "./ui";
-import { ProviderConnect } from "./AddProviderButton";
+import { ProviderConnect, openSignInTab, navigateSignInTab, closeSignInTab, signInTabOpened, type SignInTab } from "./AddProviderButton";
 import { ExternalLink, Check, X, Clock, AlertCircle } from "lucide-react";
 
 type ProviderStatus = {
@@ -40,6 +40,11 @@ export function AiProvidersPane() {
   const [error, setError] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<CliAuthSession | null>(null);
   const [codeInput, setCodeInput] = useState("");
+  const [copied, setCopied] = useState(false);
+  const tab = useRef<SignInTab | null>(null);
+  const pasteBox = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => () => closeSignInTab(tab.current), []);
 
   useEffect(() => {
     loadProviders();
@@ -59,14 +64,19 @@ export function AiProvidersPane() {
   };
 
   const startCliAuth = async (provider: string) => {
+    closeSignInTab(tab.current);
+    tab.current = openSignInTab(); // synchronous, inside the click, so the browser allows it
+    setCopied(false);
     try {
       const response = await apiRequest<{ session: CliAuthSession }>("/api/providers/cli-auth/start", {
         method: "POST",
         body: JSON.stringify({ provider }),
       });
       setActiveSession(response.session);
+      if (response.session.verificationUrl) navigateSignInTab(tab.current, response.session.verificationUrl);
       pollSession(response.session.id);
     } catch (err) {
+      closeSignInTab(tab.current);
       setError(err instanceof Error ? err.message : "Failed to start login");
     }
   };
@@ -77,6 +87,9 @@ export function AiProvidersPane() {
     eventSource.addEventListener("session", (event) => {
       const session = JSON.parse(event.data) as CliAuthSession;
       setActiveSession(session);
+      if (session.verificationUrl && (session.status === "starting" || session.status === "waiting")) {
+        navigateSignInTab(tab.current, session.verificationUrl);
+      }
 
       if (session.status === "signed-in") {
         eventSource.close();
@@ -85,6 +98,7 @@ export function AiProvidersPane() {
           loadProviders();
         }, 2000);
       } else if (session.status === "failed" || session.status === "timeout" || session.status === "cancelled") {
+        closeSignInTab(tab.current);
         eventSource.close();
         setTimeout(() => {
           setActiveSession(null);
@@ -103,6 +117,7 @@ export function AiProvidersPane() {
     if (!activeSession) return;
     try {
       await apiRequest(`/api/providers/cli-auth/${activeSession.id}`, { method: "DELETE" });
+      closeSignInTab(tab.current);
       setActiveSession(null);
       setCodeInput("");
     } catch (err) {
@@ -129,8 +144,18 @@ export function AiProvidersPane() {
   };
 
   const copyCode = (code: string) => {
-    navigator.clipboard?.writeText(code).catch(() => {});
+    navigator.clipboard?.writeText(code).then(() => setCopied(true), () => {});
   };
+
+  // Codex: copy the one-time code as soon as it shows, when the browser allows it without a click.
+  const codexCode = activeSession?.status === "waiting" ? activeSession.userCode : null;
+  useEffect(() => {
+    if (codexCode) navigator.clipboard?.writeText(codexCode).then(() => setCopied(true), () => {});
+  }, [codexCode]);
+  // Claude: the code is pasted back here, so have the box ready.
+  const claudePaste = activeSession?.status === "waiting" && Boolean(activeSession.verificationUrl) && activeSession.needsCodeInput === true;
+  useEffect(() => { if (claudePaste) pasteBox.current?.focus(); }, [claudePaste]);
+  const opened = signInTabOpened(tab.current);
 
   // T3 may not list a provider it hasn't set up, so the T3-owned ones always get a row.
   const rows: ProviderStatus[] = [
@@ -183,8 +208,17 @@ export function AiProvidersPane() {
 
               {activeSession.status === "waiting" && activeSession.verificationUrl && (
                 <div className="mt-3 space-y-3">
+                  {opened && (
+                    <p className="text-sm font-medium" role="status">
+                      {activeSession.userCode
+                        ? <>Finish signing in in the new tab. Enter this code: <code className="font-mono text-base">{activeSession.userCode}</code></>
+                        : activeSession.needsCodeInput
+                          ? "Finish signing in in the new tab, then paste the code it gives you here."
+                          : "Finish signing in in the new tab."}
+                    </p>
+                  )}
                   <div>
-                    <p className="text-sm text-muted">{activeSession.userCode ? "1. Visit this URL:" : "Visit this URL in your browser:"}</p>
+                    <p className="text-sm text-muted">{opened ? "Sign-in link:" : activeSession.userCode ? "1. Visit this URL:" : "Visit this URL in your browser:"}</p>
                     <a
                       href={activeSession.verificationUrl}
                       target="_blank"
@@ -199,24 +233,25 @@ export function AiProvidersPane() {
                     <div>
                       <p className="text-sm text-muted">2. Enter this code:</p>
                       <div className="mt-1 flex items-center gap-2">
-                        <code className="rounded bg-active px-3 py-1.5 font-mono text-sm">
+                        <code className="rounded bg-active px-3 py-1.5 font-mono text-lg tracking-wider">
                           {activeSession.userCode}
                         </code>
                         <button
                           onClick={() => copyCode(activeSession.userCode!)}
                           className="rounded px-2 py-1 text-xs hover:bg-active"
                         >
-                          {t("common.copy")}
+                          {copied ? "Copied" : t("common.copy")}
                         </button>
                       </div>
                     </div>
                   )}
-                  
+
                   {activeSession.needsCodeInput && (
                     <div className="mt-3">
                       <p className="text-sm text-muted">After authorizing, paste the code from the browser:</p>
                       <div className="mt-1 flex items-center gap-2">
                         <input
+                          ref={pasteBox}
                           type="text"
                           value={codeInput}
                           onChange={(e) => setCodeInput(e.target.value)}
