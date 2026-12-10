@@ -11,7 +11,7 @@ export type AiProviderRoutesOptions = {
   readBody: (req: IncomingMessage, limit?: number) => Promise<any>;
   requireJson: (req: IncomingMessage) => void;
   /** Get T3 providers list to show auth status. */
-  getT3Providers?: () => Promise<Array<{ instanceId: string; label: string; status: string; enabled: boolean }>>;
+  getT3Providers?: () => Promise<Array<{ instanceId: string; label: string; status: string; enabled: boolean; authStatus?: string }>>;
   /** Trigger T3 to reload providers after successful auth. */
   refreshT3Providers?: () => Promise<void>;
   /** SSE keep-alive period. */
@@ -57,7 +57,8 @@ export function createAiProviderRoutes(options: AiProviderRoutesOptions) {
         label: p.label,
         status: p.status,
         enabled: p.enabled,
-        authenticated: p.status === "ready" || p.status === "authenticated",
+        // T3 says `auth.status: "authenticated"`; `status` is the instance's health ("disabled" when off).
+        authenticated: p.authStatus ? p.authStatus === "authenticated" : p.status === "ready" || p.status === "authenticated",
       })),
     };
   }));

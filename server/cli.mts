@@ -6,7 +6,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { activate, channelFor, compareVersions, currentVersion, findRelease, homeDir, installRelease, installedRuntime, parseReleaseChannel, prune, rollback, runtimePaths, updateLogger, type ReleaseChannel } from "./release.mts";
+import { activate, channelFor, compareVersions, currentVersion, findRelease, FORK_UPDATE_MESSAGE, homeDir, installRelease, installedRuntime, isForkBuild, parseReleaseChannel, prune, rollback, runtimePaths, updateLogger, type ReleaseChannel } from "./release.mts";
 import { installService, restartService, serviceInstalled, serviceSpec, serviceSupported, uninstallService } from "./service.mts";
 import { randomBytes } from "node:crypto";
 import { addProfile, defaultT3SecretsDir, editProfile, profileConnections, profileDirectory, readProfiles, removeProfile, renewProfileToken } from "./profiles.mts";
@@ -44,6 +44,7 @@ Usage: threebot <command> [options]
                        --channel <stable|nightly> Release channel (preview aliases nightly)
                        --preview                  Alias for --channel nightly
                        --yes                      Don't ask before restarting
+                       --allow-upstream           On an sfdxb7 fork build, replace it with an upstream release
   rollback           Go back to the version before the last update.
   service <install|uninstall|restart|status>
   tailscale <on|off|status>   Private link for your tailnet, through Tailscale Serve.
@@ -381,6 +382,7 @@ async function update(flags: Flags, rest: string[]) {
   } else if (flags.nightly || flags.preview) {
     explicitChannel = "nightly";
   }
+  if (isForkBuild(from) && !flags["allow-upstream"]) stop(`Threebot ${from}: ${FORK_UPDATE_MESSAGE} Pass --allow-upstream to replace it anyway.`);
   const channel: ReleaseChannel = explicitChannel ?? (rest[0] ? channelFor(rest[0]) : fromChannel);
   const switchingChannel = explicitChannel !== null && explicitChannel !== fromChannel;
   const release = await findRelease({ version: rest[0], channel }).catch((error) => stop(error instanceof Error ? error.message : String(error)));

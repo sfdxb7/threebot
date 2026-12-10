@@ -44,23 +44,43 @@ export type ProviderAuthStep =
   | { kind: "done"; account: string | null }
   | { kind: "error"; message: string };
 
-/** One step as T3 sends it, checked. Unknown kinds and unsafe links read as null. */
-export function readAuthStep(raw: unknown): ProviderAuthStep | null {
-  if (!isRecord(raw)) return null;
-  const kind = String(raw.kind ?? raw.type ?? raw._tag ?? "").replace(/_/g, "-").toLowerCase();
-  if (kind === "oauth" || kind === "browser") {
-    const authorizationUrl = safeUrl(raw.authorizationUrl ?? raw.url);
-    return authorizationUrl ? { kind: "oauth", authorizationUrl, pasteCallback: raw.pasteCallback === true } : null;
+/**
+ * T3's sign-in state as `provider.auth.start` / `.respond` / `.complete` answer and `provider.auth.subscribe`
+ * streams it (T3 Code 0.1.15: `{ instanceId, phase, flowId, authorizationUrl, expiresAt, message, interaction }`),
+ * read as the one step the app shows. `interaction` is what T3 waits for; its id (and, for a paste box, the
+ * field name) go back with the answer. Unsafe links read as no link.
+ */
+export type T3AuthState = { flowId: string | null; step: ProviderAuthStep | null; interaction: { id: string; field: string | null } | null };
+export function readAuthState(raw: unknown): T3AuthState {
+  const state = isRecord(raw) ? raw : {};
+  const phase = str(state.phase, 20);
+  const message = optStr(state.message, 300);
+  const flowId = optStr(state.flowId, 128);
+  const asked = isRecord(state.interaction) && str(state.interaction.id, 128) ? state.interaction : null;
+  const fields = asked && Array.isArray(asked.fields) ? asked.fields.filter(isRecord) : [];
+  const interaction = asked ? { id: str(asked.id, 128), field: fields.length ? str(fields[0].name, 128) || null : null } : null;
+  const step = ((): ProviderAuthStep | null => {
+    if (phase === "succeeded") return { kind: "done", account: null };
+    if (phase === "failed" || phase === "cancelled") return { kind: "error", message: message || "The sign-in didn't finish." };
+    if (phase === "idle" || !phase) return null;
+    if (phase === "waiting") {
+      const url = safeUrl(asked?.url ?? state.authorizationUrl);
+      if (asked?.type === "deviceCode" && url && str(asked.userCode, 256)) return { kind: "device-code", userCode: str(asked.userCode, 256), verificationUri: url, expiresAt: optStr(state.expiresAt, 64) };
+      if (asked?.type === "credentials") return { kind: "api-key", label: str(fields[0]?.label, 120) || "Code", helpUrl: null };
+      if (url) return { kind: "oauth", authorizationUrl: url, pasteCallback: asked?.acceptsCallback === true };
+    }
+    return { kind: "progress", message: message || "Checking…" };
+  })();
+  return { flowId, step, interaction };
+}
+
+/** T3's own words for a failed call (`ProviderSetupError.detail`), when it sent any. They carry no secrets. */
+export function t3ErrorDetail(error: unknown): string | null {
+  const causes = (error as { cause?: unknown } | null)?.cause;
+  for (const cause of Array.isArray(causes) ? causes : []) {
+    const detail = isRecord(cause) && isRecord(cause.error) ? cause.error.detail ?? cause.error.message : null;
+    if (typeof detail === "string" && detail.trim()) return detail.trim().slice(0, 300);
   }
-  if (kind === "device-code" || kind === "devicecode") {
-    const verificationUri = safeUrl(raw.verificationUri ?? raw.verificationUrl ?? raw.url);
-    const userCode = str(raw.userCode, 64);
-    return verificationUri && userCode ? { kind: "device-code", userCode, verificationUri, expiresAt: optStr(raw.expiresAt, 64) } : null;
-  }
-  if (kind === "api-key" || kind === "apikey") return { kind: "api-key", label: str(raw.label, 120) || "API key", helpUrl: safeUrl(raw.helpUrl) };
-  if (kind === "progress" || kind === "pending") return { kind: "progress", message: str(raw.message, 300) || "Checking…" };
-  if (kind === "done" || kind === "completed" || kind === "signed-in") return { kind: "done", account: optStr(raw.account, 200) };
-  if (kind === "error" || kind === "failed") return { kind: "error", message: str(raw.message, 300) || "The sign-in didn't finish." };
   return null;
 }
 
@@ -114,7 +134,6 @@ export type ProviderCliFallback = { provider: string; install: string | null; si
 const CLI_FALLBACKS: Record<string, { install: string; signIn: string }> = {
   claudeAgent: { install: "npm install -g @anthropic-ai/claude-code", signIn: "claude /login" },
   codex: { install: "npm install -g @openai/codex", signIn: "codex login" },
-  cursor: { install: "curl https://cursor.com/install -fsS | bash", signIn: "cursor-agent login" },
   opencode: { install: "npm install -g opencode-ai", signIn: "opencode auth login" },
 };
 export function providerCliFallback(provider: string): ProviderCliFallback {
@@ -243,6 +262,8 @@ export type T3ExtendedRpcOptions = {
   cache?: T3FeatureCache;
   /** How long a feature probe waits before reading as "unknown". */
   probeTimeoutMs?: number;
+  /** Waits between looks while T3 turns a provider on or installs it (tests pass a fast one). */
+  sleep?: (ms: number) => Promise<void>;
 };
 
 export function createT3ExtendedRpc(options: T3ExtendedRpcOptions) {
@@ -291,30 +312,59 @@ export function createT3ExtendedRpc(options: T3ExtendedRpcOptions) {
     },
   };
 
+  // T3 lists each provider instance in server.getConfig: `{ instanceId, driver, enabled, installed, setup? }`.
+  const providerOf = async (instanceId: string) => {
+    const config = await call("server.getConfig", {}, 10_000);
+    return list(isRecord(config) ? config.providers : null, "providers").find((p): p is Record<string, unknown> => isRecord(p) && p.instanceId === instanceId) ?? null;
+  };
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const waitFor = async (instanceId: string, ready: (p: Record<string, unknown>) => boolean, timeoutMs: number, error: string) => {
+    for (const until = Date.now() + timeoutMs; ;) {
+      const p = await providerOf(instanceId);
+      if (p && ready(p)) return;
+      if (Date.now() >= until) throw failure(error, 504);
+      await sleep(1000);
+    }
+  };
+
+  // T3 Code 0.1.15's sign-in RPCs, keyed by provider instance and flow (see readAuthState).
   const providerAuth = {
-    async start(provider: string, method?: string): Promise<{ sessionId: string | null; step: ProviderAuthStep | null }> {
-      const value = await guarded<unknown>("providerAuth", "provider.auth.start", { provider, ...(method ? { method } : {}) }, 30_000);
-      const record = isRecord(value) ? value : {};
-      return { sessionId: optStr(record.sessionId ?? record.id, 200), step: readAuthStep(record.step ?? record) };
+    /**
+     * Make an instance ready to sign in. T3 refuses a sign-in for a disabled instance (Grok Build and
+     * Antigravity come disabled), and Antigravity signs in through the runtime T3 installs for it.
+     */
+    prepare: (instanceId: string): Promise<void> => cache.guard("providerAuth", async () => {
+      const p = await providerOf(instanceId);
+      if (!p) return; // T3 says so itself when the sign-in starts
+      if (p.enabled !== true) {
+        await call("server.updateSettings", { patch: {}, providerInstanceMutation: { operation: "upsert", instanceId, instance: { driver: str(p.driver, 60) || instanceId, enabled: true } } }, 15_000);
+        await waitFor(instanceId, (next) => next.enabled === true, 15_000, "T3 Code didn't turn that provider on. Try again.");
+      }
+      if (p.installed === false && isRecord(p.setup) && p.setup.canInstall === true) {
+        await call("provider.install.start", { instanceId }, 30_000);
+        await waitFor(instanceId, (next) => next.installed === true, 85_000, "T3 Code is still installing that provider. Try again in a minute.");
+      }
+    }),
+    async start(instanceId: string, methodId?: string): Promise<T3AuthState> {
+      // "client": the link opens in the person's browser, not on this server.
+      return readAuthState(await guarded<unknown>("providerAuth", "provider.auth.start", { instanceId, ...(methodId ? { methodId } : {}), callbackMode: "client" }, 30_000));
     },
-    async respond(sessionId: string, value: string): Promise<ProviderAuthStep | null> {
-      const answer = await guarded<unknown>("providerAuth", "provider.auth.respond", { sessionId, value }, 30_000);
-      return readAuthStep(isRecord(answer) ? answer.step ?? answer : null);
+    /** A pasted code, for the field T3 asked for. */
+    async respond(instanceId: string, flowId: string, interaction: { id: string; field: string | null }, value: string): Promise<T3AuthState> {
+      const response = { type: "credentials", values: { [interaction.field ?? "code"]: value } };
+      return readAuthState(await guarded<unknown>("providerAuth", "provider.auth.respond", { instanceId, flowId, interactionId: interaction.id, response }, 30_000));
     },
-    async complete(sessionId: string, callbackUrl?: string): Promise<ProviderAuthStep | null> {
-      const answer = await guarded<unknown>("providerAuth", "provider.auth.complete", { sessionId, ...(callbackUrl ? { callbackUrl } : {}) }, 30_000);
-      return readAuthStep(isRecord(answer) ? answer.step ?? answer : null);
+    /** The address the sign-in page ended on, for a flow that takes it back. */
+    async complete(instanceId: string, flowId: string, callbackUrl: string): Promise<T3AuthState> {
+      return readAuthState(await guarded<unknown>("providerAuth", "provider.auth.complete", { instanceId, flowId, callbackUrl }, 30_000));
     },
-    async cancel(sessionId: string): Promise<void> {
-      await guarded("providerAuth", "provider.auth.cancel", { sessionId });
+    async cancel(instanceId: string, flowId: string): Promise<void> {
+      await guarded("providerAuth", "provider.auth.cancel", { instanceId, flowId });
     },
-    /** T3's live step updates, or null when this transport can't stream (the app polls instead). */
-    async subscribe(sessionId: string, onStep: (step: ProviderAuthStep) => void): Promise<T3StreamHandle | null> {
+    /** T3's live state, or null when this transport can't stream (the app polls instead). */
+    async subscribe(instanceId: string, onState: (state: T3AuthState) => void): Promise<T3StreamHandle | null> {
       if (!stream || cache.get("providerAuth") === "unsupported") return null;
-      return stream("provider.auth.subscribe", { sessionId }, (item) => {
-        const step = readAuthStep(isRecord(item) ? item.step ?? item : null);
-        if (step) onStep(step);
-      }).catch(() => null);
+      return stream("provider.auth.subscribe", { instanceId }, (item) => onState(readAuthState(item))).catch(() => null);
     },
   };
 
@@ -487,6 +537,8 @@ export type ProviderAuthListener = (session: ProviderAuthSession) => void;
  */
 export function createProviderAuthSessions(input: {
   rpc: Pick<T3ExtendedRpc, "providerAuth">;
+  /** Runs once a sign-in succeeds, with its provider instance (the gateway refreshes T3's models). */
+  onSignedIn?: (instanceId: string) => Promise<unknown> | void;
   now?: () => number;
   /** A finished session is forgotten after this long. */
   ttlMs?: number;
@@ -496,7 +548,8 @@ export function createProviderAuthSessions(input: {
   const now = input.now ?? Date.now;
   const ttlMs = input.ttlMs ?? 15 * 60_000;
   const maxSessions = input.maxSessions ?? 20;
-  const sessions = new Map<string, { session: ProviderAuthSession; t3Id: string | null; listeners: Set<ProviderAuthListener>; stream: T3StreamHandle | null }>();
+  type Entry = { session: ProviderAuthSession; flowId: string | null; interaction: T3AuthState["interaction"]; listeners: Set<ProviderAuthListener>; stream: T3StreamHandle | null };
+  const sessions = new Map<string, Entry>();
 
   function sweep() {
     for (const [id, entry] of sessions) {
@@ -512,8 +565,18 @@ export function createProviderAuthSessions(input: {
       entry.session = next;
       for (const listener of entry.listeners) { try { listener(next); } catch { /* a closed stream */ } }
       if (isAuthFinished(next.status)) { entry.stream?.cancel(); entry.stream = null; }
+      if (next.status === "signed-in") void Promise.resolve(input.onSignedIn?.(next.provider)).catch(() => undefined);
     }
     return next;
+  }
+
+  /** Take T3's state: its flow and what it waits for, then its step. */
+  function take(id: string, state: T3AuthState): ProviderAuthSession {
+    const entry = entryOf(id);
+    if (state.flowId && entry.flowId && state.flowId !== entry.flowId) return entry.session; // another flow's news
+    if (state.flowId) entry.flowId = state.flowId;
+    entry.interaction = state.interaction ?? entry.interaction;
+    return state.step ? apply(id, { type: "step", step: state.step }) : entry.session;
   }
 
   function entryOf(id: string) {
@@ -526,46 +589,45 @@ export function createProviderAuthSessions(input: {
     sweep();
     if (!/^[A-Za-z][\w.-]{0,59}$/.test(provider)) throw failure("Choose a provider.");
     if (sessions.size >= maxSessions) throw failure("Too many sign-ins are open. Finish or cancel one first.", 429);
-    const { sessionId, step } = await rpc.providerAuth.start(provider, method);
+    await rpc.providerAuth.prepare(provider);
+    const state = await rpc.providerAuth.start(provider, method);
     const id = randomUUID();
-    sessions.set(id, { session: { id, provider, status: "starting", step: null, error: null, updatedAt: now() }, t3Id: sessionId, listeners: new Set(), stream: null });
-    if (step) apply(id, { type: "step", step });
-    if (sessionId) {
-      const handle = await rpc.providerAuth.subscribe(sessionId, (next) => { if (sessions.has(id)) apply(id, { type: "step", step: next }); });
-      const entry = sessions.get(id);
-      if (entry && handle) {
-        if (isAuthFinished(entry.session.status)) handle.cancel();
-        else entry.stream = handle;
-      }
+    sessions.set(id, { session: { id, provider, status: "starting", step: null, error: null, updatedAt: now() }, flowId: state.flowId, interaction: state.interaction, listeners: new Set(), stream: null });
+    take(id, state);
+    const handle = await rpc.providerAuth.subscribe(provider, (next) => { if (sessions.has(id)) take(id, next); });
+    const entry = sessions.get(id);
+    if (entry && handle) {
+      if (isAuthFinished(entry.session.status)) handle.cancel();
+      else entry.stream = handle;
     }
     return entryOf(id).session;
   }
 
   async function respond(id: string, value: string): Promise<ProviderAuthSession> {
     const entry = entryOf(id);
-    if (!entry.t3Id) throw failure("This sign-in doesn't take an answer.");
+    if (!entry.flowId || !entry.interaction) throw failure("This sign-in doesn't take an answer.");
     if (typeof value !== "string" || !value.trim() || value.length > 8192) throw failure("Paste the key or code.");
     const before = entry.session;
     const after = apply(id, { type: "respond" });
     if (after === before) throw failure("This sign-in isn't waiting for an answer.", 409);
     try {
-      const step = await rpc.providerAuth.respond(entry.t3Id, value.trim());
-      return step ? apply(id, { type: "step", step }) : entryOf(id).session;
+      return take(id, await rpc.providerAuth.respond(entry.session.provider, entry.flowId, entry.interaction, value.trim()));
     } catch (error) {
       // T3's words can echo the key: say only that it failed.
       return apply(id, { type: "fail", message: error instanceof T3FeatureUnsupportedError ? error.message : "T3 Code didn't accept that. Check it and try again." });
     }
   }
 
+  /** With the address the sign-in page ended on, hand it to T3. Without one, T3 finishes on its own. */
   async function complete(id: string, callbackUrl?: string): Promise<ProviderAuthSession> {
     const entry = entryOf(id);
     if (isAuthFinished(entry.session.status)) return entry.session;
-    if (!entry.t3Id) throw failure("This sign-in can't be completed from here.");
+    if (!entry.flowId) throw failure("This sign-in can't be completed from here.");
     const before = entry.session;
     if (apply(id, { type: "complete" }) === before) throw failure("This sign-in isn't waiting.", 409);
+    if (!callbackUrl) return entryOf(id).session;
     try {
-      const step = await rpc.providerAuth.complete(entry.t3Id, callbackUrl);
-      return step ? apply(id, { type: "step", step }) : entryOf(id).session;
+      return take(id, await rpc.providerAuth.complete(entry.session.provider, entry.flowId, callbackUrl));
     } catch (error) {
       return apply(id, { type: "fail", message: error instanceof T3FeatureUnsupportedError ? error.message : "The sign-in didn't finish. Try again." });
     }
@@ -573,7 +635,7 @@ export function createProviderAuthSessions(input: {
 
   async function cancel(id: string): Promise<ProviderAuthSession> {
     const entry = entryOf(id);
-    if (!isAuthFinished(entry.session.status) && entry.t3Id) await rpc.providerAuth.cancel(entry.t3Id).catch(() => undefined);
+    if (!isAuthFinished(entry.session.status) && entry.flowId) await rpc.providerAuth.cancel(entry.session.provider, entry.flowId).catch(() => undefined);
     return apply(id, { type: "cancel" });
   }
 

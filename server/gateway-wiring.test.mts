@@ -604,7 +604,7 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
       assert.equal(feat.status, 200);
       assert.equal(feat.json.features.mcpApps, "supported", "descriptor.capabilities must be unwrapped");
       assert.equal(feat.json.features.providerInstall, "unsupported");
-      assert.equal(feat.json.features.providerAuth, "unsupported");
+      assert.equal(feat.json.features.providerAuth, "unknown", "no probe: found out on the first sign-in");
       assert.equal(feat.json.features.providerUsageLimits, "unsupported");
       assert.equal(feat.json.features.hostResources, "unsupported");
 
@@ -779,15 +779,16 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
           case "provider.install.list":
             ok({ providers: [{ provider: "claudeAgent", label: "Claude Code", installed: true, signedIn: true, authMethods: ["oauth"] }] });
             return;
+          // T3 Code 0.1.15's sign-in: keyed by instance and flow, the link and the outcome come over the stream.
           case "provider.auth.start":
-            ok({ sessionId: "t3-auth-1", step: { kind: "oauth", authorizationUrl: "https://auth.example.test/start", pasteCallback: false } });
+            ok({ instanceId: msg.payload?.instanceId, phase: "waiting", flowId: "flow-1", authorizationUrl: "https://auth.example.test/start", interaction: { type: "browser", id: "flow-1", url: "https://auth.example.test/start", requiresConsent: false, acceptsCallback: true } });
             return;
           case "provider.auth.subscribe":
-            authStreams.set(msg.payload?.sessionId, { send: (item) => chunk(item) });
+            authStreams.set(msg.payload?.instanceId, { send: (item) => chunk(item) });
             return;
           case "provider.auth.complete":
-            ok({ step: { kind: "progress", message: "Verifying callback" } });
-            setTimeout(() => authStreams.get(msg.payload?.sessionId)?.send({ kind: "done", account: "dev@example.test" }), 25);
+            ok({ instanceId: msg.payload?.instanceId, phase: "verifying", flowId: msg.payload?.flowId, message: "Verifying callback" });
+            setTimeout(() => authStreams.get(msg.payload?.instanceId)?.send({ instanceId: msg.payload?.instanceId, phase: "succeeded", flowId: "flow-1" }), 25);
             return;
           case "mcpGateway.servers":
             ok({ enabled: mcpGatewayEnabled, servers: [] });
@@ -908,7 +909,7 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
       // 3. Provider auth + SSE relay
       const authStart = await req("/api/t3/providers/auth/start", {
         method: "POST",
-        body: JSON.stringify({ provider: "claudeAgent", method: "oauth" }),
+        body: JSON.stringify({ provider: "claude-work", method: "oauth" }),
       });
       assert.equal(authStart.status, 200);
       assert.equal(authStart.json.supported, true);

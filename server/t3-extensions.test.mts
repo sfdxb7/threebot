@@ -9,7 +9,7 @@ import {
   GATE_SCRIPT_EXAMPLE, GATE_STATE_ENV, MAX_FALLBACK_MODELS, gateDecision, normalizeFallbackModels, normalizeGate, normalizeRoutineAdvanced,
 } from "../shared/routine-advanced.mts";
 import {
-  cleanTags, createProviderAuthSessions, createT3ExtendedRpc, providerAuthTransition, providerCliFallback, readAuthStep, readUsageLimit, safeUrl,
+  cleanTags, createProviderAuthSessions, createT3ExtendedRpc, providerAuthTransition, providerCliFallback, readAuthState, readUsageLimit, safeUrl,
   type ProviderAuthSession, type ProviderAuthStep, type T3Call,
 } from "./t3-extended-rpc.mts";
 import { createT3ExtensionRoutes } from "./routes/t3-extensions.mts";
@@ -49,10 +49,13 @@ test("a -32601 is cached: the feature reads unsupported, T3 isn't asked again un
   await assert.rejects(cache.guard("workflows", async () => { throw new Error("database busy"); }), /database busy/);
   assert.equal(cache.get("workflows"), "unknown", "a failure inside T3 says nothing about support");
   // A feature that ships with another follows it until it's used itself.
+  cache.set("providerUsageLimits", "unsupported");
+  assert.equal(cache.get("consumeResetCredit"), "unsupported");
+  cache.fromDescriptor({ consumeResetCredit: true, guestShare: "yes" });
+  assert.equal(cache.get("consumeResetCredit"), "unsupported", "a cached refusal outranks a descriptor's claim");
+  // T3 0.1.15 has provider.auth.* but no provider.install.list: sign-in doesn't follow install.
   cache.set("providerInstall", "unsupported");
-  assert.equal(cache.get("providerAuth"), "unsupported");
-  cache.fromDescriptor({ providerAuth: true, guestShare: "yes" });
-  assert.equal(cache.get("providerAuth"), "unsupported", "a cached refusal outranks a descriptor's claim");
+  assert.equal(cache.get("providerAuth"), "unknown");
   assert.equal(cache.get("guestShare"), "unknown", "only `true` declares a feature");
   assert.deepEqual(readFeatureMap({ hostResources: "supported", workflows: "bogus" }).workflows, "unknown");
 });
@@ -66,7 +69,7 @@ test("features({ probe }) asks each probe once, in parallel, and an older T3 jus
   assert.equal(features.mcpGateway, "supported");
   assert.equal(features.hostResources, "supported");
   assert.equal(features.providerInstall, "unsupported");
-  assert.equal(features.providerAuth, "unsupported", "implied by providerInstall");
+  assert.equal(features.providerAuth, "unknown", "no probe, and not implied by provider.install.list (T3 0.1.15 has one, not the other)");
   assert.equal(features.mcpApps, "supported", "declared by the descriptor");
   assert.equal(features.threadTags, "unknown", "no probe: detected on first use");
   const count = asked.length;
@@ -97,10 +100,25 @@ test("the provider auth state machine moves forward only and stops once finished
   assert.equal(providerAuthTransition(waiting, { type: "cancel" }).status, "cancelled");
 });
 
-test("auth steps from T3 are checked: unsafe links and unknown kinds are dropped", () => {
-  assert.equal(readAuthStep({ kind: "oauth", authorizationUrl: "javascript:alert(1)" }), null);
-  assert.deepEqual(readAuthStep({ type: "device_code", userCode: "X", verificationUri: "https://example.test/d" }), { kind: "device-code", userCode: "X", verificationUri: "https://example.test/d", expiresAt: null });
-  assert.equal(readAuthStep({ kind: "telepathy" }), null);
+// The sign-in states T3 Code 0.1.15 sends (`provider.auth.*` answers, `provider.auth.subscribe` items).
+const GROK_URL = "https://cursor.com/loginDeepControl?challenge=abc";
+const grokWaiting = { instanceId: "cursor", phase: "waiting", flowId: "flow-cursor", authorizationUrl: GROK_URL, expiresAt: null, message: "Open the Grok Build sign-in page and finish signing in.", credentialOwner: "t3", interaction: { type: "browser", id: "flow-cursor", url: GROK_URL, requiresConsent: false } };
+const agyCode = { instanceId: "antigravity", phase: "waiting", flowId: "flow-antigravity", authorizationUrl: "https://accounts.google.com/o/oauth2/auth?x=1", message: "Open the Google sign-in link, then paste the code from the Antigravity page here.", interaction: { type: "credentials", id: "flow-antigravity", fields: [{ name: "code", label: "Code from the Antigravity page", secret: false }] } };
+
+test("T3's sign-in states read as one step each; unsafe links don't", () => {
+  assert.deepEqual(readAuthState(grokWaiting), { flowId: "flow-cursor", step: { kind: "oauth", authorizationUrl: GROK_URL, pasteCallback: false }, interaction: { id: "flow-cursor", field: null } });
+  assert.deepEqual(readAuthState(agyCode).step, { kind: "api-key", label: "Code from the Antigravity page", helpUrl: null });
+  assert.deepEqual(readAuthState(agyCode).interaction, { id: "flow-antigravity", field: "code" });
+  const loopback = { ...agyCode, interaction: { type: "browser", id: "flow-antigravity", url: "https://accounts.google.com/o/oauth2/auth?x=1", requiresConsent: false, acceptsCallback: true } };
+  assert.equal((readAuthState(loopback).step as { pasteCallback: boolean }).pasteCallback, true, "Antigravity's loopback flow takes the address back");
+  assert.deepEqual(readAuthState({ instanceId: "codex", phase: "waiting", flowId: "f", interaction: { type: "deviceCode", id: "deviceCode", url: "https://auth.openai.com/codex/device", userCode: "ABCD-12345" } }).step,
+    { kind: "device-code", userCode: "ABCD-12345", verificationUri: "https://auth.openai.com/codex/device", expiresAt: null });
+  assert.equal(readAuthState({ ...grokWaiting, authorizationUrl: "javascript:alert(1)", interaction: { ...grokWaiting.interaction, url: "javascript:alert(1)" } }).step?.kind, "progress");
+  assert.deepEqual(readAuthState({ phase: "starting", flowId: "f", message: "Starting Grok Build sign-in." }).step, { kind: "progress", message: "Starting Grok Build sign-in." });
+  assert.deepEqual(readAuthState({ phase: "succeeded", flowId: "f" }).step, { kind: "done", account: null });
+  assert.deepEqual(readAuthState({ phase: "failed", flowId: "f", message: "Grok Build sign-in expired." }).step, { kind: "error", message: "Grok Build sign-in expired." });
+  assert.equal(readAuthState({ phase: "idle" }).step, null);
+  assert.equal(readAuthState("nonsense").step, null);
   assert.equal(safeUrl("data:text/html,hi"), null);
   assert.equal(readUsageLimit({ instanceId: "codex", used: 50, limit: 200, resetsAt: "nope", resetCredits: 2.7 })?.fraction, 0.25);
   assert.equal(readUsageLimit({ instanceId: "codex", resetsAt: "nope" })?.resetsAt, null);
@@ -108,43 +126,93 @@ test("auth steps from T3 are checked: unsafe links and unknown kinds are dropped
   assert.equal(cleanTags(Array.from({ length: 20 }, (_, i) => `t${i}`)).length, 12);
   assert.equal(providerCliFallback("codex").signIn, "codex login");
   assert.equal(providerCliFallback("muse").install, null);
+  assert.equal(providerCliFallback("cursor").install, null, "T3 keeps the Grok Build sign-in itself: a Cursor CLI login never reaches it");
 });
 
-test("auth sessions relay T3's steps, keep the key out of every answer, and cancel at T3", async () => {
-  const sent: Array<[string, Record<string, unknown>]> = [];
-  const relay: { push?: (item: unknown) => void } = {};
-  let cancelled = 0;
-  const SECRET = "sk-test-secret-value";
-  const call: T3Call = async (tag, payload) => {
-    sent.push([tag, payload as Record<string, unknown>]);
-    if (tag === "provider.auth.start") return { sessionId: "t3-1", step: { kind: "api-key", label: "API key" } };
-    if (tag === "provider.auth.respond") throw new Error(`Invalid key ${SECRET}`);
+/** T3 Code 0.1.15 as the gateway sees it: provider instances, settings, managed installs and sign-in flows. */
+function fakeT3(providers: Record<string, { driver: string; enabled: boolean; installed: boolean; canInstall?: boolean }>) {
+  const sent: Array<[string, any]> = [];
+  const streams = new Map<string, (item: unknown) => void>();
+  const setupError = (instanceId: string, detail: string) =>
+    Object.assign(new Error(JSON.stringify({ _tag: "ProviderSetupError", instanceId, detail })), { cause: [{ _tag: "Fail", error: { _tag: "ProviderSetupError", instanceId, operation: "start", detail } }] });
+  const respond: { error?: Error } = {};
+  const call: T3Call = async (tag, payload: any) => {
+    sent.push([tag, payload]);
+    const p = providers[payload?.instanceId ?? payload?.providerInstanceMutation?.instanceId];
+    switch (tag) {
+      case "server.getConfig":
+        return { providers: Object.entries(providers).map(([instanceId, q]) => ({ instanceId, driver: q.driver, enabled: q.enabled, installed: q.installed, status: q.enabled ? "ready" : "disabled", setup: { canAuthenticate: true, canInstall: q.canInstall ?? false } })) };
+      case "server.updateSettings":
+        p.enabled = payload.providerInstanceMutation.instance.enabled;
+        return {};
+      case "provider.install.start":
+        p.installed = true;
+        return { driver: p.driver, phase: "succeeded" };
+      case "provider.auth.start":
+        if (!p) throw setupError(payload.instanceId, "This provider instance is no longer available.");
+        if (!p.enabled) throw setupError(payload.instanceId, "Enable Grok Build before signing in.");
+        if (!p.installed) throw setupError(payload.instanceId, "Antigravity did not respond. Its runtime may not run on this machine.");
+        return { instanceId: payload.instanceId, phase: "starting", flowId: `flow-${payload.instanceId}`, message: "Starting sign-in." };
+      case "provider.auth.respond":
+        if (respond.error) throw respond.error;
+        return { instanceId: payload.instanceId, phase: "verifying", flowId: payload.flowId, message: "Waiting for Google to finish sign-in." };
+      case "provider.auth.cancel":
+        return { instanceId: payload.instanceId, phase: "cancelled", flowId: payload.flowId };
+    }
     return {};
   };
-  const rpc = createT3ExtendedRpc({ call, stream: async (_tag, _payload, onItem) => { relay.push = onItem; return { done: Promise.resolve(), cancel: () => { cancelled++; } }; } });
-  const auth = createProviderAuthSessions({ rpc });
-  const session = await auth.start("codex");
-  assert.equal(session.status, "waiting");
-  const heard: string[] = [];
-  auth.listen(session.id, (next) => heard.push(next.status));
-  const failed = await auth.respond(session.id, SECRET);
+  const stream = async (_tag: string, payload: any, onItem: (item: unknown) => void) => {
+    streams.set(payload.instanceId, onItem);
+    return { done: Promise.resolve(), cancel: () => { streams.delete(payload.instanceId); } };
+  };
+  return { call, stream, sent, respond, push: (instanceId: string, item: unknown) => streams.get(instanceId)?.(item), tags: () => sent.map(([tag]) => tag) };
+}
+
+test("Grok Build: a disabled instance is turned on, the link comes over T3's stream, and the models refresh once signed in", async () => {
+  const t3 = fakeT3({ cursor: { driver: "cursor", enabled: false, installed: true } });
+  const refreshed: string[] = [];
+  const auth = createProviderAuthSessions({ rpc: createT3ExtendedRpc({ call: t3.call, stream: t3.stream, sleep: async () => {} }), onSignedIn: (id) => { refreshed.push(id); } });
+  const session = await auth.start("cursor");
+  assert.deepEqual(t3.sent.find(([tag]) => tag === "server.updateSettings")?.[1], { patch: {}, providerInstanceMutation: { operation: "upsert", instanceId: "cursor", instance: { driver: "cursor", enabled: true } } });
+  assert.ok(t3.tags().indexOf("server.updateSettings") < t3.tags().indexOf("provider.auth.start"), "T3 refuses a sign-in for a disabled instance");
+  assert.deepEqual(t3.sent.find(([tag]) => tag === "provider.auth.start")?.[1], { instanceId: "cursor", callbackMode: "client" });
+  assert.equal(session.status, "verifying");
+  t3.push("cursor", grokWaiting);
+  assert.deepEqual(auth.get(session.id)?.step, { kind: "oauth", authorizationUrl: GROK_URL, pasteCallback: false });
+  // "I've signed in" without an address: T3 finishes on its own, so nothing goes to provider.auth.complete.
+  assert.equal((await auth.complete(session.id)).status, "verifying");
+  assert.equal(t3.tags().includes("provider.auth.complete"), false);
+  t3.push("cursor", { ...grokWaiting, flowId: "someone-elses-flow", phase: "failed" });
+  assert.equal(auth.get(session.id)?.status, "verifying", "another flow's news is ignored");
+  t3.push("cursor", { instanceId: "cursor", phase: "succeeded", flowId: "flow-cursor", message: "Signed in with Grok Build." });
+  assert.equal(auth.get(session.id)?.status, "signed-in");
+  assert.deepEqual(refreshed, ["cursor"]);
+});
+
+test("Antigravity: T3 installs its runtime first, the pasted code goes back as T3's field, and a key T3 echoes never leaks", async () => {
+  const t3 = fakeT3({ antigravity: { driver: "antigravity", enabled: false, installed: false, canInstall: true } });
+  const auth = createProviderAuthSessions({ rpc: createT3ExtendedRpc({ call: t3.call, stream: t3.stream, sleep: async () => {} }) });
+  const session = await auth.start("antigravity");
+  assert.deepEqual(t3.tags().filter((tag) => tag !== "server.getConfig"), ["server.updateSettings", "provider.install.start", "provider.auth.start"]);
+  assert.deepEqual(t3.sent.find(([tag]) => tag === "provider.install.start")?.[1], { instanceId: "antigravity" });
+  t3.push("antigravity", agyCode);
+  assert.equal(auth.get(session.id)?.status, "waiting");
+  const answered = await auth.respond(session.id, " 4/0AbCdEf ");
+  assert.deepEqual(t3.sent.find(([tag]) => tag === "provider.auth.respond")?.[1], { instanceId: "antigravity", flowId: "flow-antigravity", interactionId: "flow-antigravity", response: { type: "credentials", values: { code: "4/0AbCdEf" } } });
+  assert.equal(answered.status, "verifying");
+
+  const SECRET = "sk-test-secret-value";
+  t3.respond.error = new Error(`Invalid key ${SECRET}`);
+  const again = await auth.start("antigravity");
+  t3.push("antigravity", agyCode);
+  const failed = await auth.respond(again.id, SECRET);
   assert.equal(failed.status, "failed");
   assert.doesNotMatch(JSON.stringify(failed), new RegExp(SECRET), "T3's echo of the key never reaches the app");
-  assert.deepEqual(heard, ["verifying", "failed"]);
-  assert.equal(cancelled, 1, "a finished sign-in stops T3's stream");
 
-  // A second sign-in finishes through T3's stream.
-  const next = await auth.start("codex");
-  assert.ok(relay.push);
-  relay.push!({ step: { kind: "progress", message: "Checking key" } });
-  assert.equal(auth.get(next.id)?.status, "verifying");
-  relay.push!({ kind: "done", account: "me" });
-  assert.equal(auth.get(next.id)?.status, "signed-in");
-  await assert.rejects(auth.respond("missing", "x"), /ended/);
-
-  const third = await auth.start("codex");
+  const third = await auth.start("antigravity");
   assert.equal((await auth.cancel(third.id)).status, "cancelled");
-  assert.ok(sent.some(([tag, payload]) => tag === "provider.auth.cancel" && payload.sessionId === "t3-1"));
+  assert.deepEqual(t3.sent.findLast(([tag]) => tag === "provider.auth.cancel")?.[1], { instanceId: "antigravity", flowId: "flow-antigravity" });
+  await assert.rejects(auth.respond("missing", "x"), /ended/);
 });
 
 // ---------- routes over a real socket ----------
@@ -191,21 +259,33 @@ test("routes: an older T3 gets the CLI fallback for sign-in, a hidden feature fo
   assert.equal(features.features.providerAuth, "unsupported");
 });
 
+test("routes: a T3 that refuses a sign-in answers with T3's reason, not a bare 500", async (t) => {
+  const t3 = fakeT3({ antigravity: { driver: "antigravity", enabled: true, installed: false, canInstall: false } });
+  const rpc = createT3ExtendedRpc({ call: t3.call, stream: t3.stream, sleep: async () => {} });
+  const routes = createT3ExtensionRoutes({ rpc, auth: createProviderAuthSessions({ rpc }), send, readBody, requireJson });
+  const base = await serve(t, routes.handle);
+  const refused = await post(base, "/api/t3/providers/auth/start", { provider: "antigravity" });
+  assert.equal(refused.status, 502);
+  assert.deepEqual(await refused.json(), { error: "Antigravity did not respond. Its runtime may not run on this machine." });
+  const missing = await post(base, "/api/t3/providers/auth/start", { provider: "kiro" });
+  assert.deepEqual([missing.status, (await missing.json()).error], [502, "This provider instance is no longer available."]);
+});
+
 test("routes: a newer T3 relays the sign-in over SSE until it's done, and enables the MCP Gateway", async (t) => {
-  const relay: { push?: (item: unknown) => void } = {};
   const settings: unknown[] = [];
+  const t3 = fakeT3({ antigravity: { driver: "antigravity", enabled: true, installed: true } });
   const call: T3Call = async (tag, payload) => {
-    if (tag === "provider.auth.start") return { sessionId: "t3-9", step: { kind: "oauth", authorizationUrl: "https://auth.example.test/approve" } };
-    if (tag === "provider.auth.complete") return { step: { kind: "progress", message: "Finishing" } };
+    if (tag === "provider.auth.complete") return { instanceId: "antigravity", phase: "verifying", flowId: "flow-antigravity", message: "Waiting for Google to finish sign-in." };
     if (tag === "server.updateSettings") { settings.push(payload); return {}; }
     if (tag === "mcpGateway.servers") return { enabled: false, servers: [] };
-    return {};
+    return t3.call(tag, payload);
   };
-  const rpc = createT3ExtendedRpc({ call, stream: async (_tag, _payload, onItem) => { relay.push = onItem; return { done: Promise.resolve(), cancel() {} }; } });
+  const rpc = createT3ExtendedRpc({ call, stream: t3.stream, sleep: async () => {} });
   const routes = createT3ExtensionRoutes({ rpc, auth: createProviderAuthSessions({ rpc }), send, readBody, requireJson, heartbeatMs: 60_000 });
   const base = await serve(t, routes.handle);
-  const { session } = await (await post(base, "/api/t3/providers/auth/start", { provider: "claudeAgent", method: "oauth" })).json();
-  assert.equal(session.step.authorizationUrl, "https://auth.example.test/approve");
+  const { session } = await (await post(base, "/api/t3/providers/auth/start", { provider: "antigravity" })).json();
+  const loopback = "https://accounts.google.com/o/oauth2/auth?x=1";
+  t3.push("antigravity", { ...agyCode, interaction: { type: "browser", id: "flow-antigravity", url: loopback, requiresConsent: false, acceptsCallback: true } });
 
   const events = await fetch(`${base}/api/t3/providers/auth/${session.id}/events`);
   assert.equal(events.headers.get("content-type"), "text/event-stream; charset=utf-8");
@@ -223,9 +303,9 @@ test("routes: a newer T3 relays the sign-in over SSE until it's done, and enable
   })();
   const completed = await (await post(base, `/api/t3/providers/auth/${session.id}/complete`, { callbackUrl: "http://localhost:1455/cb?code=x" })).json();
   assert.equal(completed.session.status, "verifying");
-  relay.push!({ kind: "done", account: "me" });
+  t3.push("antigravity", { instanceId: "antigravity", phase: "succeeded", flowId: "flow-antigravity", message: "Signed in with Google." });
   await reading;
-  // complete → verifying, then T3's progress step, then done; the stream ends once the sign-in is finished.
+  // complete → verifying, then T3's progress, then done; the stream ends once the sign-in is finished.
   assert.deepEqual(statuses, ["waiting", "verifying", "verifying", "signed-in"]);
 
   assert.deepEqual(await (await fetch(base + "/api/t3/mcp-gateway")).json(), { supported: true, enabled: false });
