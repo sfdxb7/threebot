@@ -1,10 +1,11 @@
 // "+ Add provider": install and sign in to an AI account from the browser, through T3 Code's
 // `provider.install.*` / `provider.auth.*`. On a T3 Code without them it shows the commands to run instead.
 // `ProviderConnect` is the one-provider card the first-run wizard uses too.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { Check, ChevronDown, ChevronRight, Copy, ExternalLink, Plus } from "lucide-react";
 import { Modal, Pill, Spinner } from "./ui";
+import { useApp } from "../store";
 import { copyText } from "../lib/t3";
 import { FEATURED_ACCOUNTS, OTHER_ACCOUNTS, type AccountProvider } from "../lib/firstRun";
 import { t3Extensions, watchProviderAuth, type ProviderAuthSession, type ProviderCliFallback } from "../lib/t3Extensions";
@@ -35,7 +36,7 @@ function CommandLine({ label, command }: { label: string; command: string }) {
 }
 
 /** One provider's connect card: start, follow T3's steps, end signed in (or with the CLI fallback). */
-export function ProviderConnect({ provider, onConnected, compact = false }: { provider: AccountProvider; onConnected?: (provider: string) => void; compact?: boolean }) {
+export function ProviderConnect({ provider, onConnected, alreadyConnected = false, compact = false }: { provider: AccountProvider; onConnected?: (provider: string) => void; alreadyConnected?: boolean; compact?: boolean }) {
   const [state, setState] = useState<CardState>({ kind: "idle" });
   const [answer, setAnswer] = useState("");
   const stopWatching = useRef<(() => void) | null>(null);
@@ -66,15 +67,15 @@ export function ProviderConnect({ provider, onConnected, compact = false }: { pr
 
   const session = state.kind === "session" ? state.session : null;
   const step = session?.step ?? null;
-  const signedIn = session?.status === "signed-in";
+  const signedIn = alreadyConnected || session?.status === "signed-in";
   return (
-    <div className={clsx("rounded-xl border border-line p-3", signedIn && "border-[color:var(--success,#2f9e66)]")} data-provider={provider.id}>
+    <div className={clsx("rounded-2xl border bg-card p-3.5 text-fg transition-colors", signedIn ? "border-[color:var(--success,#3fa45b)]/60" : "border-line")} data-provider={provider.id}>
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
-          <p className="text-[14px] font-medium">{provider.name}</p>
-          {!compact && <p className="text-[12.5px] text-muted">{provider.blurb}</p>}
+          <p className="text-[14px] font-medium text-fg">{provider.name}</p>
+          {!compact && <p className="mt-0.5 text-[12.5px] leading-snug text-muted">{provider.blurb}</p>}
         </div>
-        {signedIn ? <span className="inline-flex items-center gap-1 text-[13px] font-medium" role="status"><Check size={14} aria-hidden="true" />Connected</span>
+        {signedIn ? <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--success,#3fa45b)_14%,transparent)] px-2.5 py-1 text-[12.5px] font-medium text-success" role="status"><Check size={13} aria-hidden="true" />Connected</span>
           : state.kind === "idle" || state.kind === "error" || session?.status === "failed" || session?.status === "cancelled"
             ? <Pill variant="soft" onClick={() => void start()} aria-label={`Connect ${provider.name}`}>{state.kind === "idle" ? "Connect" : "Try again"}</Pill>
             : state.kind === "busy" ? <Spinner /> : null}
@@ -131,15 +132,23 @@ export function ProviderConnect({ provider, onConnected, compact = false }: { pr
 }
 
 /** Claude and Codex up front, everything else folded under "Other accounts". */
-export function ProviderAccountList({ onConnected }: { onConnected?: (provider: string) => void }) {
+export function ProviderAccountList({ onConnected, connectedIds }: { onConnected?: (provider: string) => void; connectedIds?: ReadonlySet<string> }) {
   const [others, setOthers] = useState(false);
   return (
-    <div className="space-y-2">
-      {FEATURED_ACCOUNTS.map((provider) => <ProviderConnect key={provider.id} provider={provider} onConnected={onConnected} />)}
-      <button type="button" aria-expanded={others} onClick={() => setOthers(!others)} className="flex items-center gap-1 pt-1 text-[13px] text-muted hover:text-fg">
+    <div className="space-y-2.5">
+      {FEATURED_ACCOUNTS.map((provider) => (
+        <ProviderConnect key={provider.id} provider={provider} alreadyConnected={connectedIds?.has(provider.id)} onConnected={onConnected} />
+      ))}
+      <button type="button" aria-expanded={others} onClick={() => setOthers(!others)} className="flex items-center gap-1.5 pt-1 text-[13px] font-medium text-muted hover:text-fg">
         {others ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}Other accounts
       </button>
-      {others && OTHER_ACCOUNTS.map((provider) => <ProviderConnect key={provider.id} provider={provider} onConnected={onConnected} compact />)}
+      {others && (
+        <div className="space-y-2">
+          {OTHER_ACCOUNTS.map((provider) => (
+            <ProviderConnect key={provider.id} provider={provider} alreadyConnected={connectedIds?.has(provider.id)} onConnected={onConnected} compact />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -147,6 +156,17 @@ export function ProviderAccountList({ onConnected }: { onConnected?: (provider: 
 /** The "+ Add provider" button for the model picker's footer. */
 export function AddProviderButton({ className, onConnected }: { className?: string; onConnected?: (provider: string) => void }) {
   const [open, setOpen] = useState(false);
+  const providers = useApp((s) => s.providers);
+  const connectedIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const p of providers) {
+      if (p.enabled && p.status === "ready") {
+        if (p.driver) ids.add(p.driver);
+        if (p.instanceId) ids.add(p.instanceId);
+      }
+    }
+    return ids;
+  }, [providers]);
   return (
     <>
       <button type="button" onClick={() => setOpen(true)} className={clsx("inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[13px] text-muted hover:bg-hover hover:text-fg", className)}>
@@ -154,7 +174,7 @@ export function AddProviderButton({ className, onConnected }: { className?: stri
       </button>
       {open && (
         <Modal onClose={() => setOpen(false)} title="Add provider" className="w-[440px]">
-          <div className="dialog-body px-5 pb-5"><ProviderAccountList onConnected={onConnected} /></div>
+          <div className="dialog-body px-5 pb-5"><ProviderAccountList connectedIds={connectedIds} onConnected={onConnected} /></div>
         </Modal>
       )}
     </>

@@ -109,7 +109,7 @@ export const templateById = (id: string): StarterTemplate => STARTER_TEMPLATES.f
 /** The page's background, tinted toward the Bot's color just enough to feel like its room. */
 export function accentTint(color: string, strength = 0.12): string {
   const percent = Math.round(Math.min(0.4, Math.max(0, strength)) * 100);
-  return `color-mix(in srgb, ${colorHex(color)} ${percent}%, var(--bg, #f9f8fd))`;
+  return `color-mix(in srgb, ${colorHex(color)} ${percent}%, var(--bg-app))`;
 }
 
 /** The Bot's first words on the celebration screen. */

@@ -1,12 +1,12 @@
 // The first-run wizard: five short steps from nothing to a Bot you're chatting with (rules in lib/firstRun).
 // Step 1 shows only while T3 Code doesn't answer; with T3 ready the wizard opens on step 2.
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import { ArrowLeft, Download, PartyPopper } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { ProviderAccountList } from "./AddProviderButton";
 import { Pill, Spinner } from "./ui";
-import { createBot as createStoreBot } from "../store";
+import { createBot as createStoreBot, useApp } from "../store";
 import { colorHex } from "../../../shared/avatar-color.mts";
 import { t3http } from "../lib/t3";
 import {
@@ -74,6 +74,21 @@ export function FirstRunWizard({ onFinish, onOpenChat, onImport, onAutonomy, che
     return () => { live = false; };
   }, []);
 
+  const storeProviders = useApp((s) => s.providers);
+  const readyProviders = useMemo(
+    () => storeProviders.filter((p) => p.enabled && p.status === "ready"),
+    [storeProviders],
+  );
+  const connectedIds = useMemo(() => {
+    const ids = new Set<string>(connected);
+    for (const p of readyProviders) {
+      if (p.driver) ids.add(p.driver);
+      if (p.instanceId) ids.add(p.instanceId);
+    }
+    return ids;
+  }, [connected, readyProviders]);
+  const hasConnectedAccount = connected.length > 0 || readyProviders.length > 0;
+
   const template = templateById(templateId);
   // Step 1 stays in this run's numbering once it was shown, even after T3 answers.
   const ready = t3Ready === true && !connectShown;
@@ -117,102 +132,141 @@ export function FirstRunWizard({ onFinish, onOpenChat, onImport, onAutonomy, che
   };
 
   const tinted = step === "bot" || step === "celebrate";
-  const style: CSSProperties = { background: tinted ? accentTint(template.color) : "var(--bg, #f9f8fd)", transition: "background 400ms ease" };
+  const style: CSSProperties = {
+    background: tinted ? accentTint(template.color) : "var(--bg-app)",
+    transition: "background 400ms ease",
+  };
   const position = step ? stepPosition(step, ready) : null;
 
   let body: ReactNode;
-  if (!step) body = <p className="flex items-center gap-2 text-muted" role="status"><Spinner />Checking T3 Code…</p>;
+  if (!step) body = <p className="flex items-center gap-2 text-[14px] text-muted" role="status"><Spinner />Checking T3 Code…</p>;
   else if (step === "connect-t3") body = (
     <>
-      <p className="text-[14px] text-muted">Threebot runs on T3 Code. Install it on this machine (or start it if it's installed), then check again.</p>
-      <div className="flex flex-wrap gap-2">
-        <a href={T3_INSTALL_URL} target="_blank" rel="noopener noreferrer" className="inline-flex h-8 items-center gap-1.5 rounded-full bg-pill px-3.5 text-[13px] font-medium text-pill-fg hover:opacity-90">
+      <p className="text-[14px] leading-relaxed text-muted">Threebot runs on T3 Code. Install it on this machine (or start it if it's installed), then check again.</p>
+      <div className="flex flex-wrap gap-2 pt-1">
+        <a href={T3_INSTALL_URL} target="_blank" rel="noopener noreferrer" className="inline-flex h-9 items-center gap-1.5 rounded-full bg-pill px-4 text-[13px] font-medium text-pill-fg hover:opacity-90">
           <Download size={14} aria-hidden="true" />Get T3 Code
         </a>
-        <Pill variant="soft" disabled={checking} onClick={() => void recheck()}>{checking ? "Checking…" : "Check again"}</Pill>
+        <Pill variant="soft" className="h-9 px-4" disabled={checking} onClick={() => void recheck()}>{checking ? "Checking…" : "Check again"}</Pill>
       </div>
     </>
   );
   else if (step === "account") body = (
     <>
-      <p className="text-[14px] text-muted">Your Bots think with your own AI account. Connect one to start; you can add more later.</p>
-      <ProviderAccountList onConnected={(provider) => setConnected((list) => list.includes(provider) ? list : [...list, provider])} />
-      {onImport && <button type="button" className="text-[13px] underline" onClick={onImport}>Import from your existing agents</button>}
-      <div className="flex justify-end"><Pill onClick={advance}>{connected.length ? "Continue" : "Skip for now"}</Pill></div>
+      <p className="text-[14px] leading-relaxed text-muted">
+        {readyProviders.length > 0
+          ? `${readyProviders.length} AI ${readyProviders.length === 1 ? "account is" : "accounts are"} already ready in T3 Code. Continue now or connect another.`
+          : "Your Bots think with your own AI account. Connect one to start; you can add more later."}
+      </p>
+      <ProviderAccountList connectedIds={connectedIds} onConnected={(provider) => setConnected((list) => list.includes(provider) ? list : [...list, provider])} />
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+        {onImport ? (
+          <button type="button" className="text-[13px] text-muted underline underline-offset-2 hover:text-fg" onClick={onImport}>
+            Import from your existing agents
+          </button>
+        ) : <span />}
+        <Pill className="h-9 px-4" onClick={advance}>{hasConnectedAccount ? "Continue" : "Skip for now"}</Pill>
+      </div>
     </>
   );
   else if (step === "permissions") body = (
     <>
-      <div role="radiogroup" aria-label="Autonomy" className="space-y-2">
+      <div role="radiogroup" aria-label="Autonomy" className="space-y-2.5">
         {AUTONOMY_LEVELS.map((level) => (
           <button key={level.id} type="button" role="radio" aria-checked={autonomy === level.id} data-autonomy={level.id}
             onClick={() => setAutonomy(level.id)}
-            className={clsx("block w-full rounded-xl border p-3 text-start", autonomy === level.id ? "border-line-strong bg-active" : "border-line hover:bg-hover")}>
-            <span className="block text-[14px] font-medium">{level.title}</span>
-            <span className="block text-[12.5px] text-muted">{level.detail}</span>
+            className={clsx(
+              "block w-full rounded-2xl border p-3.5 text-start transition-colors",
+              autonomy === level.id ? "border-accent bg-active" : "border-line bg-card hover:border-line-strong hover:bg-hover",
+            )}>
+            <span className="block text-[14px] font-medium text-fg">{level.title}</span>
+            <span className="mt-0.5 block text-[12.5px] leading-snug text-muted">{level.detail}</span>
           </button>
         ))}
       </div>
-      <div className="flex justify-end"><Pill onClick={() => { onAutonomy?.(autonomy); advance(); }}>Continue</Pill></div>
+      <div className="flex justify-end pt-2"><Pill className="h-9 px-4" onClick={() => { onAutonomy?.(autonomy); advance(); }}>Continue</Pill></div>
     </>
   );
   else if (step === "bot") body = (
     <>
-      <div className="flex flex-col items-center gap-3">
-        <Avatar shape={template.shape} color={template.color} size={120} state={busy ? "spawning" : "idle"} />
+      <div className="flex flex-col items-center gap-3 py-1">
+        <Avatar shape={template.shape} color={template.color} size={112} state={busy ? "spawning" : "idle"} />
         <input aria-label="Name your Bot" value={name} maxLength={60} onChange={(event) => { setName(event.target.value); setNamed(true); }}
           onKeyDown={(event) => { if (event.key === "Enter") void create(); }}
-          className="w-full max-w-[280px] rounded-xl border border-line bg-transparent px-3 py-2 text-center text-[16px] outline-none focus:border-line-strong" />
+          className="w-full max-w-[280px] rounded-xl border border-line-strong bg-card px-3.5 py-2 text-center text-[16px] font-medium text-fg outline-none focus:border-accent" />
       </div>
       <div role="radiogroup" aria-label="Starter template" className="grid grid-cols-2 gap-2">
         {STARTER_TEMPLATES.map((option) => (
           <button key={option.id} type="button" role="radio" aria-checked={templateId === option.id} data-template={option.id}
             onClick={() => { setTemplateId(option.id); if (!named) setName(option.name); }}
-            className={clsx("rounded-xl border p-2 text-start", templateId === option.id ? "border-line-strong bg-active" : "border-line hover:bg-hover")}>
-            <span className="block text-[13px] font-medium">{option.name}</span>
-            <span className="block text-[12px] text-muted">{option.label}</span>
+            className={clsx(
+              "rounded-2xl border p-2.5 text-start transition-colors",
+              templateId === option.id ? "border-accent bg-active" : "border-line bg-card hover:border-line-strong hover:bg-hover",
+            )}>
+            <span className="flex items-center gap-1.5 text-[13px] font-medium text-fg">
+              <span className="inline-block size-2 shrink-0 rounded-full" style={{ background: colorHex(option.color) }} aria-hidden="true" />
+              <span className="truncate">{option.name}</span>
+            </span>
+            <span className="mt-0.5 block truncate text-[12px] text-muted">{option.label}</span>
           </button>
         ))}
       </div>
-      <div className="flex justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 pt-2">
         <Pill variant="ghost" onClick={() => finish(null)}>Not now</Pill>
-        <Pill disabled={busy || !name.trim()} onClick={() => void create()}>{busy ? "Creating…" : "Create Bot"}</Pill>
+        <Pill className="h-9 px-4" disabled={busy || !name.trim()} onClick={() => void create()}>{busy ? "Creating…" : "Create Bot"}</Pill>
       </div>
     </>
   );
   else body = bot && (
     <>
-      <div className="flex flex-col items-center gap-3 text-center">
-        <Avatar shape={template.shape} color={template.color} size={120} state="celebrate" />
-        <p className="text-[15px]" data-greeting>{greeting(bot.name)}</p>
+      <div className="flex flex-col items-center gap-3 py-1 text-center">
+        <Avatar shape={template.shape} color={template.color} size={112} state="celebrate" />
+        <p className="text-[15px] leading-relaxed text-fg" data-greeting>{greeting(bot.name)}</p>
       </div>
       <div className="space-y-2" aria-label="Starter prompts" role="group">
         {template.prompts.map((prompt) => (
-          <button key={prompt} type="button" data-starter-prompt className="block w-full rounded-xl border border-line p-3 text-start text-[13.5px] hover:bg-hover"
+          <button key={prompt} type="button" data-starter-prompt className="block w-full rounded-2xl border border-line bg-card p-3.5 text-start text-[13.5px] text-fg transition-colors hover:border-line-strong hover:bg-hover"
             onClick={() => { onOpenChat?.(bot, prompt); finish(bot); }}>
             {prompt}
           </button>
         ))}
       </div>
-      <div className="flex justify-end"><Pill variant="soft" onClick={() => finish(bot)}>Done</Pill></div>
+      <div className="flex justify-end pt-2"><Pill variant="soft" className="h-9 px-4" onClick={() => finish(bot)}>Done</Pill></div>
     </>
   );
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Welcome to Threebot" data-step={step ?? "checking"} data-accent={tinted ? colorHex(template.color) : undefined} className="fixed inset-0 z-50 overflow-y-auto" style={style}>
-      <div className="mx-auto flex min-h-full w-full max-w-[480px] flex-col justify-center gap-4 px-4 py-10">
-        <div className="flex items-center gap-2">
-          {back && <button type="button" aria-label="Back" className="grid size-8 place-items-center rounded-full hover:bg-hover" onClick={() => { setError(null); setStep(back); }}><ArrowLeft size={16} aria-hidden="true" /></button>}
-          {position && <p className="text-[12px] text-muted" data-position>Step {position.index} of {position.total}</p>}
-          {step !== "bot" && step !== "celebrate" && (
-            <button type="button" onClick={() => finish(null)} className="ml-auto text-[12.5px] text-muted hover:text-fg">
-              Not now
-            </button>
-          )}
+    <div role="dialog" aria-modal="true" aria-label="Welcome to Threebot" data-step={step ?? "checking"} data-accent={tinted ? colorHex(template.color) : undefined} className="fixed inset-0 z-50 overflow-y-auto bg-app text-fg" style={style}>
+      <div className="mx-auto flex min-h-full w-full max-w-[520px] flex-col justify-center px-4 py-10">
+        <div className="flex flex-col gap-4 rounded-3xl border border-line bg-elevated p-6 shadow-[var(--shadow-pop)] sm:p-7">
+          <div className="flex items-center gap-2">
+            {back && <button type="button" aria-label="Back" className="grid size-8 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg" onClick={() => { setError(null); setStep(back); }}><ArrowLeft size={16} aria-hidden="true" /></button>}
+            {position && (
+              <div className="flex items-center gap-2.5">
+                <p className="text-[12px] font-medium text-muted" data-position>Step {position.index} of {position.total}</p>
+                <div className="flex items-center gap-1" aria-hidden="true">
+                  {Array.from({ length: position.total }, (_, idx) => (
+                    <span
+                      key={idx}
+                      className={clsx(
+                        "h-1.5 rounded-full transition-all",
+                        idx + 1 === position.index ? "w-5 bg-pill" : idx + 1 < position.index ? "w-1.5 bg-fg/40" : "w-1.5 bg-line-strong",
+                      )}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+            {step !== "bot" && step !== "celebrate" && (
+              <button type="button" onClick={() => finish(null)} className="ml-auto text-[12.5px] font-medium text-muted hover:text-fg">
+                Not now
+              </button>
+            )}
+          </div>
+          <h1 className="flex items-center gap-2 text-[22px] font-semibold tracking-tight text-fg">{step === "celebrate" && <PartyPopper size={22} aria-hidden="true" />}{step ? WIZARD_STEP_TITLES[step] : "Welcome"}</h1>
+          {body}
+          {error && <p className="text-[13px] text-danger" role="alert">{error}</p>}
         </div>
-        <h1 className="flex items-center gap-2 text-[22px] font-semibold">{step === "celebrate" && <PartyPopper size={22} aria-hidden="true" />}{step ? WIZARD_STEP_TITLES[step] : "Welcome"}</h1>
-        {body}
-        {error && <p className="text-[13px] text-danger" role="alert">{error}</p>}
       </div>
     </div>
   );
