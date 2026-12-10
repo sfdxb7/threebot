@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useT } from "../i18n";
-import { api } from "../lib/api";
+import { apiRequest } from "../lib/api";
 import { Spinner } from "./ui";
 import { ExternalLink, Check, X, Clock, AlertCircle } from "lucide-react";
 
@@ -37,7 +37,7 @@ export function AiProvidersPane() {
     setLoading(true);
     setError(null);
     try {
-      const response = await api<{ providers: ProviderStatus[] }>("/api/providers/status");
+      const response = await apiRequest<{ providers: ProviderStatus[] }>("/api/providers/status");
       setProviders(response.providers);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load providers");
@@ -48,7 +48,7 @@ export function AiProvidersPane() {
 
   const startCliAuth = async (provider: string) => {
     try {
-      const response = await api<{ session: CliAuthSession }>("/api/providers/cli-auth/start", {
+      const response = await apiRequest<{ session: CliAuthSession }>("/api/providers/cli-auth/start", {
         method: "POST",
         body: JSON.stringify({ provider }),
       });
@@ -90,7 +90,7 @@ export function AiProvidersPane() {
   const cancelSession = async () => {
     if (!activeSession) return;
     try {
-      await api(`/api/providers/cli-auth/${activeSession.id}`, { method: "DELETE" });
+      await apiRequest(`/api/providers/cli-auth/${activeSession.id}`, { method: "DELETE" });
       setActiveSession(null);
     } catch (err) {
       console.error("Failed to cancel session:", err);
@@ -137,7 +137,7 @@ export function AiProvidersPane() {
 
               {activeSession.status === "starting" && (
                 <div className="mt-3 flex items-center gap-2 text-sm text-muted">
-                  <Spinner className="size-4" />
+                  <Spinner size={16} />
                   <span>Starting...</span>
                 </div>
               )}
@@ -179,7 +179,7 @@ export function AiProvidersPane() {
 
               {activeSession.status === "verifying" && (
                 <div className="mt-3 flex items-center gap-2 text-sm text-muted">
-                  <Spinner className="size-4" />
+                  <Spinner size={16} />
                   <span>Verifying...</span>
                 </div>
               )}
