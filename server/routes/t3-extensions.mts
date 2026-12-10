@@ -9,7 +9,7 @@ import { createRouter, type RouteContext, type SendFn } from "./router.mts";
 import { isFeatureUnsupported, type T3FeatureId } from "../../shared/t3-features.mts";
 import { normalizeRoutineAdvanced, type RoutineProviderRef } from "../../shared/routine-advanced.mts";
 import {
-  cleanTags, isAuthFinished, providerCliFallback,
+  cleanTags, isAuthFinished, providerCliFallback, t3ErrorDetail,
   type ProviderAuthSession, type ProviderAuthSessions, type T3ExtendedRpc,
 } from "../t3-extended-rpc.mts";
 
@@ -83,7 +83,9 @@ export function createT3ExtensionRoutes(options: T3ExtensionRoutesOptions) {
     try { return { supported: true, session: await auth.start(provider, method) }; }
     catch (error) {
       if (isFeatureUnsupported(error)) return { supported: false, fallback: providerCliFallback(provider) };
-      throw error;
+      if ((error as { status?: number }).status) throw error;
+      // T3 said why (say, "Enable Grok Build before signing in."): pass that on, not a bare 500.
+      throw bad(t3ErrorDetail(error) ?? "T3 Code couldn't start that sign-in. Try again.", 502);
     }
   }));
   router.get(new RegExp(`^/api/t3/providers/auth/${ID}$`), safe(async ({ match }) => {

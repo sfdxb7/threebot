@@ -12,8 +12,10 @@ import {
   createUpdateChecker,
   expectedSum,
   findRelease,
+  FORK_UPDATE_MESSAGE,
   installRelease,
   installedRuntime,
+  isForkBuild,
   isNightlyVersion,
   normalizeReleaseChannel,
   parseNightlyVersion,
@@ -27,6 +29,7 @@ import {
   type FetchJson,
   type ReleaseChannel,
 } from "./release.mts";
+import { createUpdateRoutes } from "./routes/updates.mts";
 
 // A Buffer stands in for the ArrayBuffer a real response gives: download() copies either with Buffer.from.
 const json = (value: unknown) => ({ ok: true, status: 200, json: async () => value, arrayBuffer: async () => Buffer.from(JSON.stringify(value)) as unknown as ArrayBuffer });
@@ -457,4 +460,25 @@ test("nightly releases verify SHA-256 checksums and preserve rollback to the pre
   // Simulated startup failure rolls back to stable 0.1.40.
   assert.equal(await rollback(home), stableDir);
   assert.equal(await readLink(runtimePaths(home).current), stableDir);
+});
+
+test("an sfdxb7 fork build is never offered or sent an upstream release: the Update button and auto-update stay off", async () => {
+  let calls = 0;
+  const fetchImpl: FetchJson = async () => { calls++; return json([release("v0.1.41")]); };
+  const fork = await createUpdateChecker({ env: {}, version: "0.1.40-sfdxb7.2", fetchImpl })({ force: true });
+  assert.equal(fork.updateAvailable, false);
+  assert.equal(fork.latest, null);
+  assert.equal(fork.error, FORK_UPDATE_MESSAGE, "Settings → Updates says why instead of offering 0.1.41");
+  assert.equal(calls, 0, "it doesn't even ask GitHub");
+  assert.equal((await createUpdateChecker({ env: {}, version: "0.1.40", fetchImpl })({ force: true })).updateAvailable, true, "upstream builds still update");
+  assert.equal(isForkBuild("0.1.40-sfdxb7.2"), true);
+  assert.equal(isForkBuild("0.1.41-nightly.20261210.1"), false);
+
+  const dir = mkdtempSync(path.join(tmpdir(), "threebot-fork-"));
+  const routes = createUpdateRoutes({
+    appDir: dir, dataRoot: dir, version: "0.1.40-sfdxb7.2", selfUpdating: true, secondaryProfile: false,
+    getUpdateChannel: () => "stable", setUpdateChannel: async () => "stable", busyThreads: async () => [],
+    send: () => {}, readBody: async () => ({}), requireJson: () => {},
+  });
+  await assert.rejects(routes.startSelfUpdate(), (error: Error & { status?: number }) => error.status === 502 && error.message === FORK_UPDATE_MESSAGE);
 });

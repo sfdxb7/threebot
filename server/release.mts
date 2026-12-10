@@ -11,6 +11,12 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = "swk-tools/threebot";
+/**
+ * A build of the sfdxb7 fork (`0.1.40-sfdxb7.2`). Every release of REPO sorts above it and would replace the
+ * fork's own code, so a fork build neither offers nor installs one; the fork ships from sfdxb7/threebot.
+ */
+export const isForkBuild = (version: string) => /-sfdxb7(?:\.|$)/.test(String(version));
+export const FORK_UPDATE_MESSAGE = `this is the sfdxb7 fork, so updates from ${REPO} are off (they would replace it). New fork builds are deployed from sfdxb7/threebot.`;
 
 /** Supported release channels. Legacy `"preview"` is normalized to `"nightly"`. */
 export type ReleaseChannel = "stable" | "nightly";
@@ -481,6 +487,10 @@ export function createUpdateChecker({
   const refresh = async (force: boolean): Promise<UpdateStatus> => {
     const at = now();
     const channel = resolveChannel();
+    if (isForkBuild(version)) {
+      nextAt = at + ttlMs;
+      return value = { channel, latest: null, current: null, updateAvailable: false, error: FORK_UPDATE_MESSAGE, checkedAt: new Date(at).toISOString() };
+    }
     try {
       const { releases: all, etag } = await listReleases({ env, fetchImpl, etag: force ? null : lastEtag, cached: cachedReleases });
       lastEtag = etag;

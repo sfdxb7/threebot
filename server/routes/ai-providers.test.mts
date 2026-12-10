@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { createAiProviderRoutes } from "./ai-providers.mts";
 
 // Mock helpers
@@ -32,7 +32,7 @@ function mockRes(): {
   return { res, getStatus: () => state.status, getData: () => state.data, headers: state.headers };
 }
 
-const send = (res: ServerResponse, status: number, data: unknown, headers?: Record<string, string>) => {
+const send = (res: ServerResponse, status: number, data: unknown, headers?: OutgoingHttpHeaders) => {
   res.writeHead(status, headers);
   res.end(JSON.stringify(data));
 };
@@ -66,6 +66,18 @@ test("GET /api/providers/status returns provider list", async () => {
   assert.equal(result.providers[0].authenticated, true);
   assert.equal(result.providers[1].id, "claudeAgent");
   assert.equal(result.providers[1].authenticated, false);
+});
+
+test("GET /api/providers/status: signed in is T3's auth status, not the instance's health", async () => {
+  const getT3Providers = async () => [
+    { instanceId: "cursor", label: "Grok Build", status: "warning", enabled: true, authStatus: "authenticated" },
+    { instanceId: "antigravity", label: "Antigravity", status: "ready", enabled: true, authStatus: "unauthenticated" },
+  ];
+  const routes = createAiProviderRoutes({ send, readBody, requireJson, getT3Providers });
+  const { res, getData } = mockRes();
+  await routes.handle(mockReq("GET", "/api/providers/status"), res, new URL("http://localhost/api/providers/status"));
+  const result = JSON.parse(getData() as string);
+  assert.deepEqual(result.providers.map((p: { id: string; authenticated: boolean }) => [p.id, p.authenticated]), [["cursor", true], ["antigravity", false]]);
 });
 
 test("POST /api/providers/cli-auth/start requires provider", async () => {

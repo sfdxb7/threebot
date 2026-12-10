@@ -230,7 +230,8 @@ const t3Ext = createT3ExtendedRpc({
       : null;
   },
 });
-const providerAuth = createProviderAuthSessions({ rpc: t3Ext });
+// After a sign-in T3 re-checks that instance and lists its models without waiting for its next check.
+const providerAuth = createProviderAuthSessions({ rpc: t3Ext, onSignedIn: (instanceId) => t3Adapter.refreshProviders({ instanceId, refreshModels: true, fresh: true }) });
 const environmentPool = createEnvironmentPool({ localConnect: t3rpc, localDescriptor, localId: localEnvironmentId, resolveEnvironment });
 
 const appUrl = (process.env.APP_URL ?? "").replace(/\/$/, "");
@@ -472,15 +473,16 @@ const t3ExtensionRoutes = createT3ExtensionRoutes({
 const aiProviderRoutes = createAiProviderRoutes({
   send, readBody, requireJson,
   getT3Providers: async () => {
-    const config = await t3Adapter.call<{ providers?: Array<{ instanceId?: unknown; label?: unknown; status?: unknown; enabled?: unknown }> }>("server.getConfig", {}, 5_000).catch(() => null);
+    const config = await t3Adapter.call<{ providers?: Array<{ instanceId?: unknown; displayName?: unknown; label?: unknown; status?: unknown; enabled?: unknown; auth?: { status?: unknown } }> }>("server.getConfig", {}, 5_000).catch(() => null);
     if (!Array.isArray(config?.providers)) return [];
     return config.providers.flatMap((provider) =>
       typeof provider?.instanceId === "string" && provider.instanceId
         ? [{
             instanceId: provider.instanceId,
-            label: typeof provider.label === "string" ? provider.label : provider.instanceId,
+            label: typeof provider.displayName === "string" ? provider.displayName : typeof provider.label === "string" ? provider.label : provider.instanceId,
             status: typeof provider.status === "string" ? provider.status : "unknown",
             enabled: provider.enabled === true,
+            ...(typeof provider.auth?.status === "string" ? { authStatus: provider.auth.status } : {}),
           }]
         : [],
     );
