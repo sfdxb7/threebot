@@ -187,11 +187,14 @@ export class ProviderCliAuthManager {
     let updated = false;
     const patch: Partial<ProviderCliAuthSession> = {};
 
-    // Extract URL
-    if (!session.verificationUrl) {
-      const urlMatch = output.match(patterns.url);
-      if (urlMatch && urlMatch[0]) {
-        patch.verificationUrl = urlMatch[0].trim();
+    // Extract URL. `output` is the accumulated buffer, so re-reading it lets a URL that was
+    // cut across chunks grow to its full length; only a longer extension replaces the stored one.
+    const urlMatch = output.match(patterns.url);
+    if (urlMatch && urlMatch[0]) {
+      const url = urlMatch[0].trim();
+      const stored = session.verificationUrl;
+      if (!stored || (url !== stored && url.startsWith(stored))) {
+        patch.verificationUrl = url;
         updated = true;
       }
     }
@@ -200,9 +203,8 @@ export class ProviderCliAuthManager {
     if (!session.userCode && patterns.code) {
       const codeMatch = output.match(patterns.code);
       if (codeMatch && codeMatch[1]) {
-        const rawCode = codeMatch[1].trim();
-        // Normalize code: remove spaces/dashes for display
-        patch.userCode = rawCode.replace(/[\s-]/g, "");
+        // Show the code as the CLI prints it, e.g. ABCD-12345.
+        patch.userCode = codeMatch[1].trim();
         updated = true;
       }
     }

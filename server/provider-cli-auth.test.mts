@@ -43,12 +43,14 @@ function fakeSpawn() {
 }
 
 // Runs the real start() -> stdout listener -> parseOutput path with a fake CLI.
-async function loginSession(provider: string, output: string): Promise<ProviderCliAuthSession> {
+async function loginSession(provider: string, ...chunks: string[]): Promise<ProviderCliAuthSession> {
   const { child, spawnProcess } = fakeSpawn();
   const manager = new ProviderCliAuthManager(spawnProcess);
   const started = await manager.start(provider);
-  child.stdout.write(output);
-  await new Promise((resolve) => setImmediate(resolve));
+  for (const chunk of chunks) {
+    child.stdout.write(chunk);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
   const session = manager.get(started.id)!;
   manager.cancel(started.id);
   return session;
@@ -57,18 +59,25 @@ async function loginSession(provider: string, output: string): Promise<ProviderC
 test("Codex device login exposes the verification URL and one-time code", async () => {
   const session = await loginSession("codex", CODEX_OUTPUT);
   assert.equal(session.verificationUrl, "https://auth.openai.com/codex/device");
-  assert.equal(session.userCode, "ABCD12345");
+  assert.equal(session.userCode, "ABCD-12345");
   assert.equal(session.status, "waiting");
 });
 
 test("Codex device login parses output wrapped in ANSI colour codes", async () => {
   const session = await loginSession("codex", CODEX_OUTPUT_ANSI);
   assert.equal(session.verificationUrl, "https://auth.openai.com/codex/device");
-  assert.equal(session.userCode, "ABCD12345");
+  assert.equal(session.userCode, "ABCD-12345");
 });
 
 test("Claude login exposes the OAuth URL and asks for the pasted code", async () => {
   const session = await loginSession("claudeAgent", CLAUDE_OUTPUT);
   assert.equal(session.verificationUrl, "https://claude.ai/oauth/authorize?code=true&client_id=REDACTED&state=REDACTED");
   assert.equal(session.needsCodeInput, true);
+});
+
+test("Codex device login completes a URL split across two stdout chunks", async () => {
+  const split = CODEX_OUTPUT.indexOf(".com/codex/device");
+  const session = await loginSession("codex", CODEX_OUTPUT.slice(0, split), CODEX_OUTPUT.slice(split));
+  assert.equal(session.verificationUrl, "https://auth.openai.com/codex/device");
+  assert.equal(session.userCode, "ABCD-12345");
 });
