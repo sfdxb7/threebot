@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useT } from "../i18n";
 import { apiRequest } from "../lib/api";
 import { Spinner } from "./ui";
+import { ProviderConnect } from "./AddProviderButton";
 import { ExternalLink, Check, X, Clock, AlertCircle } from "lucide-react";
 
 type ProviderStatus = {
@@ -22,6 +23,15 @@ type CliAuthSession = {
   error: string | null;
   updatedAt: number;
 };
+
+// Claude and Codex keep their sign-in in the CLI's own folder, so Threebot runs the CLI login. Grok Build
+// (T3's `cursor` driver, the Cursor account) and Antigravity keep theirs inside T3 Code, so a CLI login
+// here would never reach T3: T3 runs those sign-ins itself (`provider.auth.*`).
+const CLI_SIGN_IN = new Set(["codex", "claudeAgent"]);
+const T3_SIGN_IN = [
+  { id: "cursor", name: "Grok Build (Cursor)", blurb: "Grok Build with your Cursor account." },
+  { id: "antigravity", name: "Antigravity", blurb: "Google's Gemini models." },
+];
 
 export function AiProvidersPane() {
   const t = useT();
@@ -113,9 +123,22 @@ export function AiProvidersPane() {
     }
   };
 
+  const t3Connected = async () => {
+    await apiRequest("/api/providers/refresh", { method: "POST", body: "{}" }).catch(() => {});
+    await loadProviders();
+  };
+
   const copyCode = (code: string) => {
     navigator.clipboard?.writeText(code).catch(() => {});
   };
+
+  // T3 may not list a provider it hasn't set up, so the T3-owned ones always get a row.
+  const rows: ProviderStatus[] = [
+    ...providers,
+    ...T3_SIGN_IN.filter((known) => !providers.some((provider) => provider.id === known.id))
+      .map((known) => ({ id: known.id, label: known.name, status: "unauthenticated", enabled: true, authenticated: false })),
+  ];
+  const t3Blurb = new Map(T3_SIGN_IN.map((known) => [known.id, known.blurb]));
 
   if (loading) {
     return (
@@ -265,7 +288,14 @@ export function AiProvidersPane() {
           <p className="text-sm text-muted">No AI providers configured in T3 Code.</p>
         )}
 
-        {providers.map((provider) => (
+        {rows.map((provider) => (
+          !provider.authenticated && t3Blurb.has(provider.id) ? (
+            <ProviderConnect
+              key={provider.id}
+              provider={{ id: provider.id, name: provider.label, blurb: t3Blurb.get(provider.id)! }}
+              onConnected={() => void t3Connected()}
+            />
+          ) : (
           <div
             key={provider.id}
             className="flex items-center justify-between rounded-lg border border-line p-4"
@@ -287,7 +317,7 @@ export function AiProvidersPane() {
               </div>
             </div>
 
-            {!provider.authenticated && (provider.id === "codex" || provider.id === "claudeAgent") && (
+            {!provider.authenticated && CLI_SIGN_IN.has(provider.id) && (
               <button
                 onClick={() => startCliAuth(provider.id)}
                 disabled={!!activeSession}
@@ -297,6 +327,7 @@ export function AiProvidersPane() {
               </button>
             )}
           </div>
+          )
         ))}
       </div>
 
