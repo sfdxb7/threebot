@@ -49,6 +49,7 @@ import { sameOriginRequest } from "./request-origin.mts";
 import { createRooms } from "./rooms.mts";
 import { createRoutineAlertRoutes, createRoutinePrefs } from "./routine-alerts.mts";
 import { createRoutineHistoryRoutes } from "./routine-history.mts";
+import { createAiProviderRoutes } from "./routes/ai-providers.mts";
 import { createAuthRoutes } from "./routes/auth.mts";
 import { createBotSkillsRoutes } from "./routes/bot-skills.mts";
 import { createBotRoutes } from "./routes/bots.mts";
@@ -468,6 +469,28 @@ const t3ExtensionRoutes = createT3ExtensionRoutes({
     );
   },
 });
+const aiProviderRoutes = createAiProviderRoutes({
+  send, readBody, requireJson,
+  getT3Providers: async () => {
+    const config = await t3Adapter.call<{ providers?: Array<{ instanceId?: unknown; label?: unknown; status?: unknown; enabled?: unknown }> }>("server.getConfig", {}, 5_000).catch(() => null);
+    if (!Array.isArray(config?.providers)) return [];
+    return config.providers.flatMap((provider) =>
+      typeof provider?.instanceId === "string" && provider.instanceId
+        ? [{
+            instanceId: provider.instanceId,
+            label: typeof provider.label === "string" ? provider.label : provider.instanceId,
+            status: typeof provider.status === "string" ? provider.status : "unknown",
+            enabled: provider.enabled === true,
+          }]
+        : [],
+    );
+  },
+  refreshT3Providers: async () => {
+    // T3 reloads providers automatically when their CLI auth files change
+    // We'll give it a moment to detect the change
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  },
+});
 const importRoutes = createImportRoutes({
   rpc: t3Ext,
   mcpNames: async () => {
@@ -707,7 +730,7 @@ const setupRoutes = createSetupRoutes({
 const authenticatedHandlers = [
   machineRoutes.handle, tailscaleServiceRoutes.handle, mcpRoutes.handle, setupRoutes.handle, feedbackRoutes.handle,
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
-  readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
+  readAloudRoutes.handle, t3ExtensionRoutes.handle, aiProviderRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
   settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle,
   routineAlertRoutes.handle, routineProgressRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
   catalogRoutes.handle, themeRoutes.handle, docsRoutes.handle, oauthProxyRoutes.handle,
