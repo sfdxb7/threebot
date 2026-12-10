@@ -1,0 +1,275 @@
+import { useState, useEffect } from "react";
+import { useT } from "../i18n";
+import { api } from "../lib/api";
+import { Spinner } from "./ui";
+import { ExternalLink, Check, X, Clock, AlertCircle } from "lucide-react";
+
+type ProviderStatus = {
+  id: string;
+  label: string;
+  status: string;
+  enabled: boolean;
+  authenticated: boolean;
+};
+
+type CliAuthSession = {
+  id: string;
+  provider: string;
+  status: string;
+  verificationUrl: string | null;
+  userCode: string | null;
+  error: string | null;
+  updatedAt: number;
+};
+
+export function AiProvidersPane() {
+  const t = useT();
+  const [providers, setProviders] = useState<ProviderStatus[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [activeSession, setActiveSession] = useState<CliAuthSession | null>(null);
+
+  useEffect(() => {
+    loadProviders();
+  }, []);
+
+  const loadProviders = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await api<{ providers: ProviderStatus[] }>("/api/providers/status");
+      setProviders(response.providers);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load providers");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const startCliAuth = async (provider: string) => {
+    try {
+      const response = await api<{ session: CliAuthSession }>("/api/providers/cli-auth/start", {
+        method: "POST",
+        body: JSON.stringify({ provider }),
+      });
+      setActiveSession(response.session);
+      pollSession(response.session.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to start login");
+    }
+  };
+
+  const pollSession = async (sessionId: string) => {
+    const eventSource = new EventSource(`/api/providers/cli-auth/${sessionId}/events`);
+
+    eventSource.addEventListener("session", (event) => {
+      const session = JSON.parse(event.data) as CliAuthSession;
+      setActiveSession(session);
+
+      if (session.status === "signed-in") {
+        eventSource.close();
+        setTimeout(() => {
+          setActiveSession(null);
+          loadProviders();
+        }, 2000);
+      } else if (session.status === "failed" || session.status === "timeout" || session.status === "cancelled") {
+        eventSource.close();
+        setTimeout(() => {
+          setActiveSession(null);
+        }, 3000);
+      }
+    });
+
+    eventSource.onerror = () => {
+      eventSource.close();
+      setError("Connection lost. Please try again.");
+      setActiveSession(null);
+    };
+  };
+
+  const cancelSession = async () => {
+    if (!activeSession) return;
+    try {
+      await api(`/api/providers/cli-auth/${activeSession.id}`, { method: "DELETE" });
+      setActiveSession(null);
+    } catch (err) {
+      console.error("Failed to cancel session:", err);
+    }
+  };
+
+  const copyCode = (code: string) => {
+    navigator.clipboard?.writeText(code).catch(() => {});
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-12">
+        <Spinner />
+      </div>
+    );
+  }
+
+  if (error && !activeSession) {
+    return (
+      <div className="rounded-lg border border-danger/20 bg-danger/10 p-4 text-danger">
+        <p>{error}</p>
+        <button onClick={loadProviders} className="mt-2 text-sm underline">
+          {t("common.retry")}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h3 className="text-lg font-medium">AI Providers</h3>
+        <p className="mt-1 text-sm text-muted">
+          Connect AI providers to use their models. Sign in with the same account T3 Code uses.
+        </p>
+      </div>
+
+      {activeSession && (
+        <div className="rounded-lg border border-line bg-hover p-4">
+          <div className="flex items-start justify-between">
+            <div className="flex-1">
+              <h4 className="font-medium">Signing in to {activeSession.provider}</h4>
+
+              {activeSession.status === "starting" && (
+                <div className="mt-3 flex items-center gap-2 text-sm text-muted">
+                  <Spinner className="size-4" />
+                  <span>Starting...</span>
+                </div>
+              )}
+
+              {activeSession.status === "waiting" && activeSession.verificationUrl && activeSession.userCode && (
+                <div className="mt-3 space-y-3">
+                  <div>
+                    <p className="text-sm text-muted">1. Visit this URL:</p>
+                    <a
+                      href={activeSession.verificationUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-1 flex items-center gap-2 text-sm text-link hover:underline"
+                    >
+                      {activeSession.verificationUrl}
+                      <ExternalLink className="size-4" />
+                    </a>
+                  </div>
+                  <div>
+                    <p className="text-sm text-muted">2. Enter this code:</p>
+                    <div className="mt-1 flex items-center gap-2">
+                      <code className="rounded bg-active px-3 py-1.5 font-mono text-sm">
+                        {activeSession.userCode}
+                      </code>
+                      <button
+                        onClick={() => copyCode(activeSession.userCode!)}
+                        className="rounded px-2 py-1 text-xs hover:bg-active"
+                      >
+                        {t("common.copy")}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 text-sm text-muted">
+                    <Clock className="size-4" />
+                    <span>Waiting for you to complete signin...</span>
+                  </div>
+                </div>
+              )}
+
+              {activeSession.status === "verifying" && (
+                <div className="mt-3 flex items-center gap-2 text-sm text-muted">
+                  <Spinner className="size-4" />
+                  <span>Verifying...</span>
+                </div>
+              )}
+
+              {activeSession.status === "signed-in" && (
+                <div className="mt-3 flex items-center gap-2 text-sm text-success">
+                  <Check className="size-4" />
+                  <span>Successfully signed in!</span>
+                </div>
+              )}
+
+              {(activeSession.status === "failed" || activeSession.status === "timeout") && (
+                <div className="mt-3 flex items-center gap-2 text-sm text-danger">
+                  <X className="size-4" />
+                  <span>{activeSession.error || "Sign in failed"}</span>
+                </div>
+              )}
+
+              {activeSession.status === "cancelled" && (
+                <div className="mt-3 flex items-center gap-2 text-sm text-muted">
+                  <AlertCircle className="size-4" />
+                  <span>Cancelled</span>
+                </div>
+              )}
+            </div>
+
+            {(activeSession.status === "waiting" || activeSession.status === "verifying") && (
+              <button
+                onClick={cancelSession}
+                className="ml-4 rounded px-3 py-1.5 text-sm hover:bg-active"
+              >
+                {t("common.cancel")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-3">
+        {providers.length === 0 && (
+          <p className="text-sm text-muted">No AI providers configured in T3 Code.</p>
+        )}
+
+        {providers.map((provider) => (
+          <div
+            key={provider.id}
+            className="flex items-center justify-between rounded-lg border border-line p-4"
+          >
+            <div>
+              <h4 className="font-medium">{provider.label}</h4>
+              <div className="mt-1 flex items-center gap-2">
+                {provider.authenticated ? (
+                  <span className="flex items-center gap-1 text-sm text-success">
+                    <Check className="size-4" />
+                    Signed in
+                  </span>
+                ) : (
+                  <span className="text-sm text-muted">Not signed in</span>
+                )}
+                {!provider.enabled && (
+                  <span className="text-sm text-muted">(Disabled)</span>
+                )}
+              </div>
+            </div>
+
+            {!provider.authenticated && (provider.id === "codex" || provider.id === "claudeAgent") && (
+              <button
+                onClick={() => startCliAuth(provider.id)}
+                disabled={!!activeSession}
+                className="rounded bg-primary px-4 py-2 text-sm text-on-primary hover:bg-primary/90 disabled:opacity-50"
+              >
+                {t("common.connect")}
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {error && activeSession && (
+        <div className="rounded-lg border border-danger/20 bg-danger/10 p-3 text-sm text-danger">
+          {error}
+        </div>
+      )}
+
+      <div className="rounded-lg border border-line bg-hover p-4">
+        <h4 className="text-sm font-medium">Other Providers</h4>
+        <p className="mt-1 text-sm text-muted">
+          To add or manage other AI providers, use T3 Code's Settings → Providers.
+        </p>
+      </div>
+    </div>
+  );
+}

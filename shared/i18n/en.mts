@@ -759,6 +759,7 @@ export const en = {
   "settings.pane.appearance": "Appearance",
   "settings.pane.computer": "Computer",
   "settings.pane.machines": "Machines",
+  "settings.pane.aiProviders": "AI providers",
   "settings.pane.mcp": "MCP servers",
   "settings.pane.permissions": "Permissions",
   "settings.pane.notifications": "Notifications",
