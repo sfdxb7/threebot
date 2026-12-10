@@ -56,6 +56,11 @@ function stripAnsi(text: string): string {
 
 export class ProviderCliAuthManager {
   private sessions = new Map<string, ActiveProcess>();
+  private readonly spawnProcess: typeof spawn;
+
+  constructor(spawnProcess: typeof spawn = spawn) {
+    this.spawnProcess = spawnProcess;
+  }
 
   /**
    * Start a device flow login for a provider. Returns immediately with a session id.
@@ -97,7 +102,7 @@ export class ProviderCliAuthManager {
 
     // Spawn the CLI process
     try {
-      const proc = spawn(config.command, config.args, {
+      const proc = this.spawnProcess(config.command, config.args, {
         stdio: ["ignore", "pipe", "pipe"],
         env: { ...process.env },
       });
@@ -185,8 +190,8 @@ export class ProviderCliAuthManager {
     // Extract URL
     if (!session.verificationUrl) {
       const urlMatch = output.match(patterns.url);
-      if (urlMatch && urlMatch[1]) {
-        patch.verificationUrl = urlMatch[1].trim();
+      if (urlMatch && urlMatch[0]) {
+        patch.verificationUrl = urlMatch[0].trim();
         updated = true;
       }
     }
@@ -346,27 +351,5 @@ export class ProviderCliAuthManager {
 
   private isTerminal(status: ProviderCliAuthStatus): boolean {
     return status === "signed-in" || status === "failed" || status === "timeout" || status === "cancelled";
-  }
-
-  /**
-   * Parse verification URL and code from CLI output (for testing).
-   */
-  static parseCliOutput(provider: string, output: string): { url: string | null; code: string | null } {
-    const patterns = PATTERNS[provider as keyof typeof PATTERNS];
-    if (!patterns) return { url: null, code: null };
-
-    const urlMatch = output.match(patterns.url);
-    const url = urlMatch?.[0]?.trim() || null;
-
-    let code: string | null = null;
-    if (patterns.code) {
-      const codeMatch = output.match(patterns.code);
-      if (codeMatch && codeMatch[1]) {
-        const rawCode = codeMatch[1].trim();
-        code = rawCode.replace(/[\s-]/g, "");
-      }
-    }
-
-    return { url, code };
   }
 }
