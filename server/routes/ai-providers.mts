@@ -92,6 +92,26 @@ export function createAiProviderRoutes(options: AiProviderRoutesOptions) {
     return { cancelled: true };
   }));
 
+  // POST /api/providers/cli-auth/:id/code - Send authorization code to stdin (Claude OAuth)
+  router.post(new RegExp(`^/api/providers/cli-auth/${ID}/code$`), safe(async ({ req, match }) => {
+    const data = await body(req);
+    if (typeof data.code !== "string" || !data.code.trim()) {
+      throw Object.assign(new Error("code is required"), { status: 400 });
+    }
+
+    const session = manager.get(match![1]);
+    if (!session) {
+      throw Object.assign(new Error("Session not found"), { status: 404 });
+    }
+
+    const sent = manager.sendCode(match![1], data.code.trim());
+    if (!sent) {
+      throw Object.assign(new Error("Failed to send code"), { status: 500 });
+    }
+
+    return { ok: true };
+  }));
+
   // GET /api/providers/cli-auth/:id/events - SSE stream of session updates
   router.get(new RegExp(`^/api/providers/cli-auth/${ID}/events$`), ({ req, res, match }) => {
     const id = match![1];

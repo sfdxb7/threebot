@@ -11,6 +11,7 @@ export type ProviderCliAuthSession = {
   status: ProviderCliAuthStatus;
   verificationUrl: string | null;
   userCode: string | null;
+  needsCodeInput?: boolean; // True for Claude OAuth - user must paste code from browser
   error: string | null;
   createdAt: number;
   updatedAt: number;
@@ -220,8 +221,15 @@ export class ProviderCliAuthManager {
       }
     }
 
+    // Check if Claude is waiting for code input from browser
+    if (session.provider === "claudeAgent" && output.includes("Paste code here if prompted")) {
+      patch.needsCodeInput = true;
+      updated = true;
+    }
+
     // If we got URL (and code if required), move to waiting
-    // Claude OAuth doesn't need a separate code
+    // Claude OAuth needs user to paste code from browser
+    // Codex device flow just polls (no stdin needed)
     const hasRequiredAuth = patch.verificationUrl && (patterns.code === null || patch.userCode);
     if (hasRequiredAuth && session.status === "starting") {
       patch.status = "waiting";
@@ -264,6 +272,27 @@ export class ProviderCliAuthManager {
     }
 
     this.updateSession(id, { status: "cancelled" });
+  }
+
+  /**
+   * Send authorization code to stdin (for Claude OAuth flow).
+   * Never logs the code.
+   */
+  sendCode(id: string, code: string): boolean {
+    const active = this.sessions.get(id);
+    if (!active || !active.process || !active.process.stdin) return false;
+
+    try {
+      active.process.stdin.write(code + "\n");
+      this.updateSession(id, { status: "verifying" });
+      return true;
+    } catch (err) {
+      this.updateSession(id, { 
+        status: "failed", 
+        error: "Failed to send code to CLI" 
+      });
+      return false;
+    }
   }
 
   /**

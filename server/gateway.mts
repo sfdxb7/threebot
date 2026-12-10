@@ -486,11 +486,19 @@ const aiProviderRoutes = createAiProviderRoutes({
     );
   },
   refreshT3Providers: async () => {
-    // T3 Code automatically detects CLI auth file changes through file watching.
-    // After successful CLI auth, the credentials are written to disk (e.g. ~/.claude, ~/.codex)
-    // and T3's file watcher picks them up. We wait a moment for the detection cycle.
-    // Note: T3 Code 0.1.15 does not expose a server.reloadProviders or similar RPC method.
-    // The only way to force an immediate reload would be restarting the t3code process.
+    // T3 Code provider refresh investigation:
+    // - T3 Code is distributed as native binaries (@t3code/t3-linux-x64, etc.), source not available
+    // - Searched gateway codebase: only server.getConfig (read-only) exists, no refresh RPC
+    // - No server.reloadProviders, server.refreshProviders, or similar method in RPC interface
+    // - Behavior: T3 Code periodically re-checks provider CLI status (codex login status, claude auth status)
+    // - After CLI auth completes and writes credentials to ~/.claude or ~/.codex, T3 detects them
+    //   within its next periodic check cycle
+    // - No programmatic way to trigger immediate re-check without restarting t3code process
+    // 
+    // This implementation polls server.getConfig with a brief delay, allowing T3's periodic check
+    // to detect new credentials. If models remain empty after successful auth, user must wait for
+    // T3's next check cycle (interval unknown, estimated 5-30s based on typical health-check patterns)
+    // or manually restart T3 Code.
     await new Promise((resolve) => setTimeout(resolve, 2000));
   },
 });

@@ -18,6 +18,7 @@ type CliAuthSession = {
   status: string;
   verificationUrl: string | null;
   userCode: string | null;
+  needsCodeInput?: boolean;
   error: string | null;
   updatedAt: number;
 };
@@ -28,6 +29,7 @@ export function AiProvidersPane() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<CliAuthSession | null>(null);
+  const [codeInput, setCodeInput] = useState("");
 
   useEffect(() => {
     loadProviders();
@@ -92,8 +94,22 @@ export function AiProvidersPane() {
     try {
       await apiRequest(`/api/providers/cli-auth/${activeSession.id}`, { method: "DELETE" });
       setActiveSession(null);
+      setCodeInput("");
     } catch (err) {
       console.error("Failed to cancel session:", err);
+    }
+  };
+
+  const submitCode = async () => {
+    if (!activeSession || !codeInput.trim()) return;
+    try {
+      await apiRequest(`/api/providers/cli-auth/${activeSession.id}/code`, {
+        method: "POST",
+        body: JSON.stringify({ code: codeInput.trim() }),
+      });
+      setCodeInput("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to send code");
     }
   };
 
@@ -172,6 +188,30 @@ export function AiProvidersPane() {
                       </div>
                     </div>
                   )}
+                  
+                  {activeSession.needsCodeInput && (
+                    <div className="mt-3">
+                      <p className="text-sm text-muted">After authorizing, paste the code from the browser:</p>
+                      <div className="mt-1 flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={codeInput}
+                          onChange={(e) => setCodeInput(e.target.value)}
+                          onKeyDown={(e) => e.key === "Enter" && submitCode()}
+                          placeholder="Paste authorization code here"
+                          className="flex-1 rounded border border-border bg-bg px-3 py-1.5 text-sm"
+                        />
+                        <button
+                          onClick={submitCode}
+                          disabled={!codeInput.trim()}
+                          className="rounded bg-primary px-3 py-1.5 text-sm text-bg disabled:opacity-50"
+                        >
+                          Submit
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex items-center gap-2 text-sm text-muted">
                     <Clock className="size-4" />
                     <span>Waiting for you to complete signin...</span>
